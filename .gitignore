@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.xrift/
+output/
+*.vrm
+*.vrma
+*.log
+.env*
+.DS_Store
+Thumbs.db

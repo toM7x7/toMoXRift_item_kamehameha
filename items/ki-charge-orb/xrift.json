@@ -1,0 +1,14 @@
+{
+  "item": {
+    "distDir": "./dist",
+    "buildCommand": "npm run build",
+    "title": "チャージ気功波",
+    "description": "手のひらに浮かぶ気の玉。持って「使う」を押し続けるとアバターが腰で気を練り、離すと両手で光線を放ちます（PCはクリック、スマホは使うボタン、VRはトリガー）。光線は部屋のみんなに見えます。向かい合った光線がぶつかると押し合いになり、「使う」の連打で押し返せます。",
+    "thumbnailPath": "thumbnail.png",
+    "ignore": [
+      "**/*.map",
+      "**/*.d.ts",
+      "**/index.html"
+    ]
+  }
+}
