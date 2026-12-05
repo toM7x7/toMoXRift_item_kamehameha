@@ -8,7 +8,7 @@ import { dirname, join, relative, sep } from 'node:path'
 const repo = join(import.meta.dirname, '..')
 const ws = process.argv[2] ?? join(repo, '..', '..')
 // 写すアイテム（作業場所の items/ の名前）。増やすときはここへ足す
-const ITEMS = ['ki-charge-orb']
+const ITEMS = ['ki-charge-orb', 'ki-volley', 'ki-giant-orb']
 // 作業場所が git でないときに飛ばす物
 const SKIP = new Set(['node_modules', 'dist', '.xrift', 'output', 'artifacts', 'local-assets', '.git', '.DS_Store', 'Thumbs.db'])
 // 公開してはいけない物（見つけたら止める）

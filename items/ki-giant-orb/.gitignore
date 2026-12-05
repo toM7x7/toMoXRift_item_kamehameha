@@ -1,0 +1,22 @@
+node_modules/
+dist/
+artifacts/
+output/
+local-assets/
+*.vrm
+*.vrma
+*.log
+.xrift/
+**/.xrift/
+.env*
+.playwright-cli/
+.playwright-mcp/
+# Codex working files (prompts, raw sheets, logs) stay local.
+/concepts/
+/design/review/
+
+/design/review/
+
+# Codex context copies of other code, and captures/videos handed to Claude, stay local.
+/design/ref/
+/feedback/

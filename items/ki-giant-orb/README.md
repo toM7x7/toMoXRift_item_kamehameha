@@ -1,0 +1,15 @@
+# 指先の大玉（仮）
+
+人差し指を天に立てて気を溜めると、指先の玉が頭上でどんどん大きくなる XRift アイテム（満タンで直径 20 m）。離すと指を振り下ろして放ち、放った後は「使う」の連打で両手で押しこむ。玉は狙いの上まで進み、地面にめり込んで大爆発する。チャージ気功波（items/ki-charge-orb）と連弾気弾（items/ki-volley）の、持つ・使う・同期・全身ポーズの仕組みが土台。企画は [../ki-charge-orb/docs/plan-finger-orb.md](../ki-charge-orb/docs/plan-finger-orb.md)、PoC の設計は [docs/design.md](docs/design.md)。
+
+- dev：`npm run dev`（5351）。`/?lab` が検証ラボ（`?vrm=<手元VRM の絶対パス>`・`?vrm2=` で姿勢を確かめる。木の人形は骨が足りず姿勢は出ない）。非表示の画面でも `__giant.step(dt, n)` でコマを進められる。
+- 検査：`npm test`（溜め・飛び方・連打・合図）、`npm run build`、`npx @xrift/cli@latest check item`。
+- 姿勢：`node scripts/build-pose.mjs` が `src/pose/giant.v1.json` を書く（かぎ：hold・raise・raiseBig・wind・throw・push・shove）。
+- 見た目：`src/vfx/giant-vfx.ts`（玉・弾け・足元のオーラ・爆発）。Codex に `briefs/vfx.md` で書いてもらい、明るさと黒点の形をこちらで調整した（`scripts/codex-run.py`）。一押しの手応えは `src/vfx/push-vfx.ts`（手元の閃光・気の波・玉の表面の波紋、`briefs/push-vfx.md`）。
+- 音：`src/audio/giant-audio.ts`（全部その場で合成、最初の「使う」で 11 本を約 0.14 秒で作る。`briefs/audio.md`）。
+- サムネイル：`node scripts/thumb.mjs --save`（ラボの実写、木の人形。値はスクリプトの先頭）。
+- 確かめた SDK：`@xrift/world-components` 0.64（手元）／本番 0.74（2026-12-06）。持つ・使う・視点の約束は 0.74 まで変わっていない（2026-12-03 の公式読み）。
+
+## 状態
+
+v1 アップロード済み（2026-12-06、アイテム ID `d40b2a7f-27f4-499e-ab52-d10aacbcad63`、content hash `dcdfd9f91291`、名前は仮）。本番・VR・スマホ・複数人は未確認。音はラボで鳴ることだけ確かめた（聞いての調整はまだ）。
