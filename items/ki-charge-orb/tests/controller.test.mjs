@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {createLocalController} from '../src/orb/controller.mjs'
 import {createActionBook} from '../src/orb/actions.mjs'
 import {createUseGate,createTriggerWatcher,ECHO_S} from '../src/orb/input.mjs'
-import {AUTO_CHARGE_S,CHARGE_FULL_S,MAX_HOLD_S,actionEndsAt,poseClock} from '../src/orb/timeline.mjs'
+import {AUTO_CHARGE_S,CHARGE_FULL_S,actionEndsAt,poseClock} from '../src/orb/timeline.mjs'
 
 function rig({id='me'}={}){
  let t=100
@@ -129,13 +129,18 @@ test('おまかせ: charges by itself and fires after AUTO_CHARGE_S', ()=>{
  assert.equal(poseClock(r.book.get('me'),r.now).phase,'thrust')
 })
 
-test('holding forever releases at MAX_HOLD_S', ()=>{
+test('a held charge has no limit: only letting go fires it (K1)', ()=>{
  const r=rig()
  r.ctl.setHeld(true);r.ctl.useStart('grab')
- r.advance(MAX_HOLD_S+.01)
- assert.equal(r.ctl.tick(),'fire')
- assert.equal(r.ctl.state.pressed,false)
- assert.equal(r.ctl.useEnd('grab'),null)
+ for(let i=0;i<60;i++){r.advance(1);assert.equal(r.ctl.tick(),null)}
+ assert.equal(r.ctl.state.pressed,true)
+ assert.equal(poseClock(r.book.get('me'),r.now).phase,'charge')
+ assert.equal(r.ctl.useEnd('grab'),'fire')
+})
+test('letting go of the orb while charging still releases it', ()=>{
+ const r=rig()
+ r.ctl.setHeld(true);r.ctl.useStart('grab');r.advance(30)
+ assert.equal(r.ctl.setHeld(false),'fire')
 })
 
 test('cancel (unmount) turns a charge into a fizzle for everyone', ()=>{

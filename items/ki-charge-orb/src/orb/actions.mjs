@@ -58,6 +58,12 @@ export function createActionBook(){
    action.aim=[dir[0],dir[1],dir[2]]
    return action
   },
+  /** A remote charger is still there (a 'hold' message): its charge is not dropped as stale. */
+  seen(userId,now){
+   const action=current.get(userId)
+   if(action&&action.releasedAt==null&&finite(now))action.seenAt=now
+   return action??null
+  },
   /** Cancel a charge (shown as a fizzle). No-op when not charging. */
   cancel(userId,now){
    const action=current.get(userId)
@@ -77,7 +83,7 @@ export function createActionBook(){
   prune(now,isPresent=()=>true){
    const removed=[]
    for(const [userId,action] of current){
-    if(!action.isLocal&&action.releasedAt==null&&(now-action.startedAt>REMOTE_STALE_S||!isPresent(userId))){
+    if(!action.isLocal&&action.releasedAt==null&&(now-Math.max(action.startedAt,action.seenAt??-Infinity)>REMOTE_STALE_S||!isPresent(userId))){
      action.releasedAt=now;action.charge=chargeAt(now-action.startedAt);action.outcome='fizzle'
     }
     // A fizzle of a user who left still plays out (it is short); a beam too.

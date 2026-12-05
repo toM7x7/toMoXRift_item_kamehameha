@@ -13,17 +13,24 @@ export const CLASH_FACING_DEG=140
 export const CLASH_TOL_M=.8
 export const CLASH_TOL_PER_M=.04
 /** Longest push (s); then both burst (a draw). */
-export const CLASH_MAX_S=4
+export const CLASH_MAX_S=6
 /** The clash point within this share of the span from a shooter = that shooter lost. */
 export const CLASH_EDGE=.04
 /** Span share per second, per unit of power difference. */
 export const PUSH_RATE=.09
 /** Presses counted over this window (s)... */
 export const MASH_WINDOW_S=1
-/** ...at most this many per second... */
-export const MASH_MAX_PER_S=10
+/** ...at most this many per second (any device that presses 6 times a second is at the top; spec-beam-v3 M1)... */
+export const MASH_MAX_PER_S=6
 /** ...each worth this much power (a stage is worth 1). */
-export const MASH_WEIGHT=.35
+export const MASH_WEIGHT=.5
+/** At the edge (the clash point within this share of the span from you), your presses weigh EDGE_BOOST times more (M3). */
+export const EDGE_ZONE=.2
+export const EDGE_BOOST=1.4
+/** Even powers do not stall: the point sways this much (share per second) around where it is. */
+export const SWAY_RATE=.035
+/** How fast the point's speed is smoothed (s) for the pushed-back look. */
+const VEL_SMOOTH_S=.25
 /** The referee sends the clash point this often (s). */
 export const CLASH_SEND_S=.1
 /** A referee message older than this (s) no longer steers the point; a silent referee leaves the result to the local simulation. */
@@ -70,9 +77,36 @@ export function meetBeams(a,b){
  return {ta:start*span,tb:(1-start)*span,gap,span,start}
 }
 
-/** Power of a shooter: the fired stage plus the recent presses. */
-export function powerOf(stage,pressesPerS){
- return stage+MASH_WEIGHT*clamp(finite(pressesPerS)?pressesPerS:0,0,MASH_MAX_PER_S)
+/**
+ * Power of a shooter: the fired stage plus the recent presses.
+ * share: how far the clash point is from this shooter (0 = at their palms, 1 = at the other's); near 0 the presses weigh more.
+ */
+export function powerOf(stage,pressesPerS,share=.5){
+ const boost=finite(share)&&share<EDGE_ZONE?EDGE_BOOST:1
+ return stage+MASH_WEIGHT*boost*clamp(finite(pressesPerS)?pressesPerS:0,0,MASH_MAX_PER_S)
+}
+
+/**
+ * How one side of a clash stands, for the look (pure; spec-beam-v3 H1–H3). side 'a' or 'b'.
+ * share: the clash point's distance from this side's palms (share of the span); adv: -1 (pushed to the palms) .. 1;
+ * thick: radius factor; fray: the losing beam breaks up (0..1); back: rings rush back to the palms (0..1);
+ * backHz: how often; dome: the winner's head presses in like a dome (0..1); mouth: the winner opens to swallow (0..1).
+ */
+export function clashStanding(clash,side,out){
+ const o=out??{}
+ const p=clash&&finite(clash.p)?clash.p:.5,share=side==='a'?p:1-p
+ const vel=clash&&finite(clash.vel)?(side==='a'?clash.vel:-clash.vel):0
+ const adv=clamp((share-.5)/.4,-1,1)
+ const over=!!clash?.result
+ o.share=share;o.adv=adv
+ o.thick=1+.45*adv
+ o.fray=clamp(-adv*1.25-.15,0,1)
+ const lose=clamp(-adv,0,1)
+ o.back=over?0:clamp(lose*.8+Math.max(0,-vel)*5,0,1)
+ o.backHz=1.5+3.5*o.back
+ o.dome=over?0:clamp(adv*2.5,0,1)
+ o.mouth=over?0:clamp((share-.7)/.2,0,1)
+ return o
 }
 
 /** Seconds of extra hold that keep a fired action's beam up until `until` (never shrinks unless `exact`). */
@@ -81,6 +115,8 @@ export function holdUntil(action,until,exact=false){
  const pw=beamPower(action.charge,{})
  const need=Math.max(0,until-action.releasedAt-THRUST_S-pw.extend-pw.hold)
  action.extra=exact?need:Math.max(extraOf(action),need)
+ // Cut (lost a clash): presses no longer keep it up.
+ if(exact)action.cut=true
 }
 
 /** Where the clash point is (world) for a clash point share p between two origins. */
@@ -123,7 +159,7 @@ export function createClashHub(){
   // Side a is the smaller user id (the referee).
   if(rb.userId<ra.userId){const t=ra;ra=rb;rb=t;start=1-start}
   const c={key:pairKey(ra.userId,rb.userId),a:ra.userId,b:rb.userId,actionA:ra.action,actionB:rb.action,
-   startedAt:now,p:start,start,result:null,endedAt:null,remoteP:NaN,remoteAt:-Infinity,remoteSeen:false,sentAt:-Infinity,
+   startedAt:now,p:start,start,vel:0,result:null,endedAt:null,remoteP:NaN,remoteAt:-Infinity,remoteSeen:false,sentAt:-Infinity,
    point:[0,0,0],originA:[...ra.origin],originB:[...rb.origin]}
   ra.action.clashed=rb.action.clashed=true
   clashes.push(c)
@@ -199,10 +235,12 @@ export function createClashHub(){
     if(ra){c.originA[0]=ra.origin[0];c.originA[1]=ra.origin[1];c.originA[2]=ra.origin[2]}
     if(rb){c.originB[0]=rb.origin[0];c.originB[1]=rb.origin[1];c.originB[2]=rb.origin[2]}
     if(!c.result){
-     const pa=powerOf(ra?.stage??stageOf(c.actionA.charge),rate(c.a,now)),pb=powerOf(rb?.stage??stageOf(c.actionB.charge),rate(c.b,now))
-     c.p=clamp(c.p+PUSH_RATE*(pa-pb)*dt,0,1)
+     const pa=powerOf(ra?.stage??stageOf(c.actionA.charge),rate(c.a,now),c.p),pb=powerOf(rb?.stage??stageOf(c.actionB.charge),rate(c.b,now),1-c.p)
+     const before=c.p
+     c.p=clamp(c.p+(PUSH_RATE*(pa-pb)+SWAY_RATE*Math.sin((now-c.startedAt)*1.7))*dt,0,1)
      const fresh=now-c.remoteAt<=REFEREE_FRESH_S
      if(fresh&&localId!==c.a)c.p+=(c.remoteP-c.p)*Math.min(1,dt/.12)
+     if(dt>0)c.vel+=((c.p-before)/dt-c.vel)*Math.min(1,dt/VEL_SMOOTH_S)
      // Keep both beams up while they push.
      holdUntil(c.actionA,now+.25);holdUntil(c.actionB,now+.25)
      // The referee ends it; others end it themselves only when the referee is silent (never heard, or gone quiet).

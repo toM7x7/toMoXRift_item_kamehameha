@@ -260,6 +260,20 @@ export class KiAudio{
   }catch{/* sound is decoration */}
  }
 
+ /** A press pouring ki into a beam: a short low thump at the orb (the hands). gain 0..1 */
+ thump(gain=1){
+  const ctx=this.ctx,buffer=this.bufferOf('beat')
+  if(!ctx||!buffer||!this.orbPanner)return
+  try{
+   const src=ctx.createBufferSource();src.buffer=buffer;src.playbackRate.value=1.35
+   const g=ctx.createGain();g.gain.value=.55*gain*CUES.beat.gain
+   src.connect(g);g.connect(this.orbPanner)
+   src.onended=()=>{src.disconnect();g.disconnect()}
+   src.start()
+   this.played.beat=(this.played.beat??0)+1
+  }catch{/* sound is decoration */}
+ }
+
  /** Development: play one cue at the orb (a loop plays one cycle). */
  play(id:CueId,stage=3){
   this.unlock()

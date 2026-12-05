@@ -188,8 +188,8 @@ const scenarios={
   check('steer: aim messages sent, at most one per 0.1 s',msgs.length>=1&&msgs.length<=Math.ceil(12/30/.1)+1&&Math.abs(msgs.at(-1)[0]-Math.SQRT1_2)<.01,msgs)
   await view(page,'third');await step(page,0)
   await shot(page,'steer-third')
-  // After the tail lets go, the aim no longer moves the beam.
-  await step(page,1.6)
+  // After the tail lets go, the aim no longer moves the beam (beams last 1.6 times longer since v16).
+  await step(page,2.95)
   const before=(await R(page)).actions[0]?.dir
   await K(page,()=>window.__kiOrb.setAim([-1,0,0]));await step(page,.2)
   const after=(await R(page)).actions[0]?.dir

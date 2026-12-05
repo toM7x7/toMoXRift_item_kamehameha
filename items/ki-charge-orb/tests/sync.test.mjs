@@ -121,6 +121,15 @@ test('book: stale remote charges and users who left are cancelled, finished acti
  assert.equal(book.get('c').outcome,'fizzle')
 })
 
+test('book: a remote charger who keeps sending hold messages is never stale (K1)', ()=>{
+ const book=createActionBook()
+ book.begin('a',0)
+ for(let t=4;t<=60;t+=4){book.seen('a',t);book.prune(t+.5)}
+ assert.equal(book.get('a').releasedAt,null)
+ book.prune(60+REMOTE_STALE_S+.1)
+ assert.equal(book.get('a').outcome,'fizzle')
+})
+
 test('book: the orb follows the most recent playing action', ()=>{
  const book=createActionBook()
  book.begin('a',0);book.begin('b',.5)

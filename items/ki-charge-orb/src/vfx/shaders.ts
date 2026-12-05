@@ -1,3 +1,5 @@
+import {INFUSE_DECAY_S,INFUSE_FILL,INFUSE_MAX,PULSE_SLOTS,PULSE_SPEED} from '../orb/timeline.mjs'
+const glslFloat=(x:number)=>Number.isInteger(x)?x.toFixed(1):String(x)
 // GLSL for the orb and the beam. All additive, depthWrite off, outputs go through
 // colorspace_fragment so hex colours read as authored.
 
@@ -196,13 +198,64 @@ varying vec3 vObj;
 void main(){vObj=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`
 
 /**
+ * Beam body vertex: the unit cylinder (z 0..1 of the visible segment) swells where ki is poured in
+ * (spec-beam-v3 A+D, H1–H3). Every term matches orb/timeline.mjs infuseLook / orb/clash.mjs clashStanding.
+ * - uPulse: ages (s) of the newest presses (-1 none): a swelling runs out at PULSE_SPEED, the beam stays thicker behind it
+ * - uFlare: the head end has swollen (arrived swellings), the beam widens toward it
+ * - uBack / uBackHz: rings rush from the head back to the palms (pushed back in a clash)
+ * - uMouth: the outer layers open at the head to swallow the other beam
+ * The white core (layer 0) swells less, so it does not wash out.
+ */
+export const BEAM_VERT=/* glsl */`
+uniform float uLength;uniform float uTail;uniform float uLayer;uniform float uTime;uniform float uRadius;
+uniform float uPulse[${PULSE_SLOTS}];uniform float uFlare;uniform float uHeadM;uniform float uBack;uniform float uBackHz;uniform float uMouth;
+varying vec3 vObj;varying vec3 vNrm;varying vec3 vView;varying float vSwell;varying float vRing;varying float vDepth;
+float kiBump(float x,float w){return exp(-x*x/(w*w));}
+void main(){
+ float m=uTail+position.z*uLength;
+ float swell=0.,fill=0.,w=max(.45,uRadius*4.);
+ for(int i=0;i<${PULSE_SLOTS};i++){
+  float age=uPulse[i];
+  if(age<0.)continue;
+  float z=age*${glslFloat(PULSE_SPEED)};
+  fill+=${glslFloat(INFUSE_FILL)}*exp(-age/${glslFloat(INFUSE_DECAY_S)})*(1.-smoothstep(z-.4,z+.4,m));
+  if(z<uHeadM+.5)swell+=.5*kiBump(m-z,w)*exp(-age/2.5);
+ }
+ fill=min(fill,${glslFloat(INFUSE_MAX)});
+ float toHead=clamp(m/max(uHeadM,.1),0.,1.);
+ float ring=0.;
+ if(uBack>.001){
+  for(int k=0;k<2;k++){
+   float ph=fract(uTime*uBackHz+float(k)*.5);
+   ring=max(ring,kiBump(m-uHeadM*(1.-ph),.4));
+  }
+  ring*=uBack;
+ }
+ // How much each layer takes of the swelling: the core little (no white-out), the wide glow and spiral less than the
+ // sheath (they are already 2.3–2.7 times wider), so the outline grows by about the same metres everywhere.
+ float gain=uLayer<.5?.3:uLayer<1.5?1.:uLayer<2.5?.45:.4;
+ float prof=1.+gain*((1.+fill+swell+.35*ring)*(1.+uFlare*.7*toHead*toHead)-1.);
+ // The mouth: the outer layers open at the head (to about three times the beam's width).
+ if(uLayer>1.5)prof+=uMouth*.9*smoothstep(uHeadM-2.5,uHeadM,m);
+ vec3 pos=vec3(position.xy*prof,position.z);
+ vObj=position;vSwell=.4*fill+swell;vRing=ring;
+ vec4 mv=modelViewMatrix*vec4(pos,1.);
+ vNrm=normalize(normalMatrix*normal);
+ vView=normalize(-mv.xyz);vDepth=-mv.z;
+ gl_Position=projectionMatrix*mv;
+}`
+
+/**
  * Beam body (unit cylinder along +Z, z 0..1 of the visible segment).
  * uLayer 0: white core (x uCore), 1: cyan sheath with spiral streaks, 2: deep-blue outer glow,
- * 3: outer spiral sheath (stage 3, x uSheath).
+ * 3: outer spiral sheath (stage 3, x uSheath; also the swallowing mouth).
+ * uFray: the losing beam breaks up; uInvade (m back from the head) / uFoe: the winner's colour creeps in (different colours only).
  */
 export const BEAM_FRAG=/* glsl */`
-uniform vec3 uColor;uniform vec3 uHot;uniform vec3 uDeep;
+uniform vec3 uColor;uniform vec3 uHot;uniform vec3 uDeep;uniform vec3 uFoe;
 uniform float uTime;uniform float uAlpha;uniform float uLength;uniform float uTail;uniform float uLayer;uniform float uCore;uniform float uSheath;
+uniform float uHeadM;uniform float uFlare;uniform float uMouth;uniform float uFray;uniform float uInvade;
+varying float vSwell;varying float vRing;varying float vDepth;
 ${NOISE}
 ${SURFACE_HEAD}
 void main(){
@@ -211,12 +264,12 @@ void main(){
  float meters=uTail+s*uLength;
  float fadeLen=uTail>.001?2.5:.12;
  float ends=smoothstep(0.,fadeLen/max(uLength,.01),s);
+ float ang=atan(vObj.y,vObj.x);
  vec3 col;float a;
  if(uLayer<.5){
   // a base level so the beam still reads when seen along its axis (from behind the charger)
   a=(.55+.45*pow(ndv,.8))*uCore;col=mix(uColor,uHot,clamp(uCore,0.,1.));
  }else if(uLayer<1.5){
-  float ang=atan(vObj.y,vObj.x);
   float sp=fract(ang/6.2831853*2.-meters*.35+uTime*2.4);
   float streak=smoothstep(.82,.95,sp)*(1.-smoothstep(.95,1.,sp));
   float sp2=fract(-ang/6.2831853*3.-meters*.22+uTime*3.1+.37);
@@ -229,12 +282,36 @@ void main(){
   a=pow(ndv,2.5)*.4;col=mix(uDeep,uColor,pow(ndv,2.));
  }else{
   // two counter-twisting ribbons wrapped around the beam, racing forward
-  float ang=atan(vObj.y,vObj.x)/6.2831853;
-  float h1=fract(ang*2.+meters*.55-uTime*4.2);
-  float h2=fract(-ang*2.+meters*.42-uTime*3.4+.5);
+  float an=ang/6.2831853;
+  float h1=fract(an*2.+meters*.55-uTime*4.2);
+  float h2=fract(-an*2.+meters*.42-uTime*3.4+.5);
   float band=smoothstep(0.,.05,h1)*(1.-smoothstep(.07,.2,h1))+.7*smoothstep(0.,.05,h2)*(1.-smoothstep(.06,.17,h2));
-  a=band*pow(ndv,.9)*.5*uSheath;col=mix(uColor,uHot,band*.45);
+  float mouthK=uMouth*smoothstep(uHeadM-3.,uHeadM,meters);
+  a=band*pow(ndv,.9)*.5*max(uSheath,mouthK);col=mix(uColor,uHot,band*.45);
  }
+ // Poured-in ki glows hotter; rings pushed back are bright and jagged.
+ float jag=.55+.45*kiNoise(vec3(ang*3.,meters*2.,uTime*8.));
+ a+=(uLayer<.5?0.:.35)*vSwell+.9*vRing*jag;
+ col=mix(col,uHot,clamp(.4*vSwell+.7*vRing*jag,0.,1.));
+ // The head end flares like flame when ki has arrived there.
+ if(uFlare>.001&&uLayer>.5){
+  float tip=smoothstep(.55,1.,meters/max(uHeadM,.1));
+  a*=1.-uFlare*tip*.45*(1.-2.*kiNoise(vec3(meters*2.5-uTime*11.,ang*2.,uTime*2.)));
+ }
+ // Losing: the beam breaks up into flickering pieces.
+ if(uFray>.001){
+  float dash=smoothstep(.38,.58,kiNoise(vec3(meters*1.8-uTime*16.,ang*1.5,uTime*4.)));
+  a*=mix(1.,.08+.92*dash,uFray);
+ }
+ // The winner's colour creeps in from the head (different colours only).
+ if(uInvade>.01){
+  float edge=uHeadM-uInvade+.6*(kiNoise(vec3(ang*2.,uTime*3.,meters*.5))-.5);
+  float k=smoothstep(edge-.3,edge+.3,meters);
+  col=mix(col,uLayer<.5?mix(uFoe,uHot,.5):uFoe,k);
+ }
+ // Close to the eye (your own palms, a beam swallowing you) the stacked layers would wash the view white:
+ // the outer layers thin out within a few metres, the core a little.
+ a*=mix(uLayer<.5?.55:.18,1.,smoothstep(.5,3.5,vDepth));
  gl_FragColor=vec4(col,clamp(a*uAlpha*ends,0.,1.));
  #include <colorspace_fragment>
 }`

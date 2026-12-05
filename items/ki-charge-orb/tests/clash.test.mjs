@@ -141,3 +141,32 @@ test('every placed orb on a screen shares one hub', () => {
  assert.equal(clashHubOf(ud),clashHubOf(ud))
  assert.ok(PUSH_RATE>0)
 })
+
+test('M1: presses count up to six a second, the same for every device', async()=>{
+ const {MASH_MAX_PER_S}=await import('../src/orb/clash.mjs')
+ assert.equal(MASH_MAX_PER_S,6)
+ assert.equal(powerOf(2,6),powerOf(2,12))
+})
+
+test('M3: at the edge, a press weighs more', async()=>{
+ const {EDGE_BOOST,EDGE_ZONE,MASH_WEIGHT}=await import('../src/orb/clash.mjs')
+ assert.ok(Math.abs(powerOf(1,4,EDGE_ZONE-.01)-(1+4*MASH_WEIGHT*EDGE_BOOST))<1e-9)
+ assert.equal(powerOf(1,4,.5),1+4*MASH_WEIGHT)
+})
+
+test('standing: the winner thickens and presses in, the loser thins, frays and is pushed back', async()=>{
+ const {clashStanding}=await import('../src/orb/clash.mjs')
+ const c={p:.8,vel:.1,result:null}
+ const a=clashStanding(c,'a'),b=clashStanding(c,'b')
+ assert.ok(a.thick>1.3&&b.thick<.7)
+ assert.equal(a.fray,0);assert.ok(b.fray>.6)
+ assert.ok(a.dome>.9&&b.dome===0)
+ assert.ok(a.mouth>.4&&b.mouth===0)
+ assert.ok(b.back>.6&&a.back===0)
+ // Even, but the point is moving toward b right now: b already sees rings coming back.
+ const m=clashStanding({p:.5,vel:.1,result:null},'b')
+ assert.ok(m.back>.3&&m.thick===1)
+ // Over: no gauge.
+ const o=clashStanding({p:.95,vel:0,result:'a'},'a')
+ assert.equal(o.dome,0);assert.equal(o.mouth,0)
+})

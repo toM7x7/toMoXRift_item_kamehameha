@@ -5,7 +5,6 @@ export declare const THRUST_S: number
 export declare const FOLLOW_S: number
 export declare const RECOVER_S: number
 export declare const COOLDOWN_S: number
-export declare const MAX_HOLD_S: number
 export declare const REMOTE_STALE_S: number
 export declare const AUTO_CHARGE_S: number
 export declare const STAGE_2_AT: number
@@ -18,6 +17,15 @@ export declare const BEAM_LENGTH_MAX: number
 export declare const FIZZLE_S: number
 export declare const STAGE_BURST_S: number
 export declare const BEAT_S: number
+export declare const INFUSE_EXTRA_S: number
+export declare const INFUSE_EXTRA_MAX_S: number
+export declare const INFUSE_FILL: number
+export declare const INFUSE_DECAY_S: number
+export declare const INFUSE_MAX: number
+export declare const PULSE_SPEED: number
+export declare const PULSE_SLOTS: number
+export declare const FLARE_DECAY_S: number
+export declare const FLARE_PER_PULSE: number
 export declare const STAGE_2_HELD_S: number
 export declare const STAGE_3_HELD_S: number
 
@@ -41,6 +49,14 @@ export interface OrbAction {
   extra?: number
   /** This beam already met another one (a beam clashes once). */
   clashed?: boolean
+  /** Infusing presses (viewer's clock), newest last. */
+  presses?: number[]
+  /** Seconds the presses added (≤ INFUSE_EXTRA_MAX_S, part of `extra`). */
+  infused?: number
+  /** The beam was cut (lost a clash): presses no longer infuse it. */
+  cut?: boolean
+  /** A remote charger was last heard from (hold message). */
+  seenAt?: number
   /** Forced outcome ('fizzle' for cancel); otherwise from the charge. */
   outcome?: 'fire' | 'fizzle'
   isLocal?: boolean
@@ -151,3 +167,16 @@ export declare function beamLook(clock: PoseClock | null | undefined, out?: Beam
 export declare function fizzleLook(clock: PoseClock | null | undefined, out?: FizzleLook): FizzleLook
 
 export declare function extraOf(x: { extra?: number } | null | undefined): number
+
+export interface InfuseLook {
+  /** Ages (s) of the newest PULSE_SLOTS presses, oldest first; -1 = none. */
+  ages: number[]
+  /** Thickness added at the palms (share of the radius, 0..INFUSE_MAX). */
+  fill: number
+  /** How much the head has swollen (0..1). */
+  flare: number
+  count: number
+}
+export declare function canInfuse(action: OrbAction | null | undefined, clock: PoseClock | null | undefined): boolean
+export declare function infuse(action: OrbAction | null | undefined, now: number, n?: number): void
+export declare function infuseLook(action: OrbAction | null | undefined, now: number, headM: number, out?: InfuseLook): InfuseLook

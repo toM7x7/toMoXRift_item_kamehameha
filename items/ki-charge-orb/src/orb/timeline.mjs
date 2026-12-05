@@ -14,10 +14,9 @@ export const FOLLOW_S=.45
 export const RECOVER_S=.6
 /** After a sequence ends, wait this long before the next charge can start. */
 export const COOLDOWN_S=.25
-/** The charger releases by itself after holding this long (no stuck states). */
-export const MAX_HOLD_S=12
-/** A remote charge with no fire/cancel for this long is dropped. */
-export const REMOTE_STALE_S=16
+/** A remote charge not heard from (charge / hold messages, every 4 s while held) for this long is dropped.
+ * There is no limit on the charge itself: it is released only when the charger lets go (spec-beam-v3 K1). */
+export const REMOTE_STALE_S=12
 /** おまかせ (Interactable): automatic charge time before the release. */
 export const AUTO_CHARGE_S=1.6
 /** Charge stages: 1 below STAGE_2_AT, 2 below STAGE_3_AT, 3 above. */
@@ -93,9 +92,9 @@ export const IDLE_ORB=Object.freeze({swirl:1,filaments:4,sparks:.6,white:.45})
  */
 export const BEAM_STAGES=Object.freeze([
  null,
- Object.freeze({radius:[.04,.055],length:[BEAM_LENGTH_MIN,14],extend:.13,hold:[.2,.32],tail:.22,core:.6,coreWidth:.34,muzzle:.34,rings:1,sheath:0,shake:0,impact:0,flutter:0}),
- Object.freeze({radius:[.09,.12],length:[18,23],extend:.2,hold:[.55,.85],tail:.35,core:.9,coreWidth:.36,muzzle:.7,rings:2,sheath:0,shake:.0015,impact:.75,flutter:.02}),
- Object.freeze({radius:[.17,.2],length:[27,BEAM_LENGTH_MAX],extend:.3,hold:[1.2,1.35],tail:.55,core:1.3,coreWidth:.46,muzzle:1.25,rings:3,sheath:1,shake:.006,impact:1.7,flutter:.06}),
+ Object.freeze({radius:[.04,.055],length:[BEAM_LENGTH_MIN,14],extend:.13,hold:[.53,.72],tail:.22,core:.6,coreWidth:.34,muzzle:.34,rings:1,sheath:0,shake:0,impact:0,flutter:0}),
+ Object.freeze({radius:[.09,.12],length:[18,23],extend:.2,hold:[1.2,1.7],tail:.35,core:.9,coreWidth:.36,muzzle:.7,rings:2,sheath:0,shake:.0015,impact:.75,flutter:.02}),
+ Object.freeze({radius:[.17,.2],length:[27,BEAM_LENGTH_MAX],extend:.3,hold:[2.45,2.7],tail:.55,core:1.3,coreWidth:.46,muzzle:1.25,rings:3,sheath:1,shake:.006,impact:1.7,flutter:.06}),
 ])
 
 /**
@@ -348,6 +347,76 @@ export function beamLook(clock,out){
   ring.along=.12+.5*i+1.4*p;ring.radius=r*(1.5+spread*p);ring.alpha=(1-p)**1.5
   o.rings.push(ring)
  }
+ return o
+}
+
+// ---------------------------------------------------------------------------------------------
+// Infusing (spec-beam-v3 P1, shape A+D): every "use" press while the beam plays pours more ki in at the palms.
+// A swelling runs from the palms to the head, the beam stays a little thicker behind it, the head swells when it
+// arrives, and the beam lasts longer. The same in a clash and alone.
+
+/** Each press keeps the beam up this much longer... */
+export const INFUSE_EXTRA_S=.2
+/** ...up to this much in all. */
+export const INFUSE_EXTRA_MAX_S=4
+/** Thickness a press adds behind its swelling (share of the radius), fading with INFUSE_DECAY_S... */
+export const INFUSE_FILL=.11
+export const INFUSE_DECAY_S=.8
+/** ...at most this much in all. */
+export const INFUSE_MAX=.5
+/** The swelling runs this fast (m/s) from the palms toward the head. */
+export const PULSE_SPEED=18
+/** The newest presses drawn as swellings. */
+export const PULSE_SLOTS=8
+/** The head swells for each swelling that arrives, fading over this long (s). */
+export const FLARE_DECAY_S=1.2
+export const FLARE_PER_PULSE=.18
+/** Presses kept on an action (the older ones no longer show). */
+const PRESS_KEEP=16
+
+/** May a press infuse the beam of this clock (from the thrust until its tail starts)? */
+export function canInfuse(action,clock){
+ if(!action||!clock||!clock.fired||action.cut)return false
+ if(clock.phase==='thrust')return true
+ if(clock.phase!=='beam')return false
+ const pw=beamPower(clock.charge,POWER_T)
+ return clock.beamT<pw.extend+pw.hold+extraOf(clock)
+}
+
+/** A press pours ki into a fired action's beam at `now` (does not check canInfuse). n presses spaced 0.05 s apart. */
+export function infuse(action,now,n=1){
+ if(!action||!finite(now))return
+ const list=action.presses??(action.presses=[])
+ for(let i=0;i<n;i++){
+  list.push(now+.05*i)
+  const added=action.infused??0
+  if(added<INFUSE_EXTRA_MAX_S-1e-9){const d=Math.min(INFUSE_EXTRA_S,INFUSE_EXTRA_MAX_S-added);action.infused=added+d;action.extra=extraOf(action)+d}
+ }
+ if(list.length>PRESS_KEEP)list.splice(0,list.length-PRESS_KEEP)
+}
+
+/**
+ * How the infused ki looks at `now` (pure): ages (s) of the newest PULSE_SLOTS presses (-1 = none, oldest first),
+ * fill = the thickness added at the palms (0..INFUSE_MAX), flare = how much the head has swollen (0..1).
+ * headM: the head's distance (m) from the palms now.
+ */
+export function infuseLook(action,now,headM,out){
+ const o=out??{ages:new Array(PULSE_SLOTS).fill(-1),fill:0,flare:0,count:0}
+ o.ages.fill(-1);o.fill=0;o.flare=0;o.count=0
+ const list=action?.presses
+ if(!list||!list.length||!finite(now))return o
+ const from=Math.max(0,list.length-PULSE_SLOTS),reach=Math.max(0,finite(headM)?headM:0)
+ let fill=0,flare=0
+ for(let i=0;i<list.length;i++){
+  const age=now-list[i]
+  if(!(age>=0))continue
+  o.count++
+  fill+=INFUSE_FILL*Math.exp(-age/INFUSE_DECAY_S)
+  const since=age-reach/PULSE_SPEED
+  if(since>=0)flare+=FLARE_PER_PULSE*Math.exp(-since/FLARE_DECAY_S)
+  if(i>=from)o.ages[i-from+(PULSE_SLOTS-Math.min(PULSE_SLOTS,list.length))]=age
+ }
+ o.fill=Math.min(INFUSE_MAX,fill);o.flare=Math.min(1,flare)
  return o
 }
 

@@ -5,7 +5,8 @@ import {Group,Vector3,type Camera,type Object3D,type PerspectiveCamera,type Scen
 import {createActionBook} from './orb/actions.mjs'
 import {anchorKind,anchorWeight,avatarPoint,lerpVec,pcBeamOrigin,phaseAnchor,rotateYaw,validVec,vrAimDir,vrHandsMidpoint,type AnchorKind} from './orb/anchors.mjs'
 import {channelFor,createRateGate,grabIdFor,interactIdFor,makeAim,makeClash,makeHold,makePush,readEvent} from './orb/channel.mjs'
-import {CLASH_SEND_S,clashHubOf,clashedHead,type Clash} from './orb/clash.mjs'
+import {CLASH_SEND_S,clashHubOf,clashStanding,clashedHead,type Clash,type ClashStanding} from './orb/clash.mjs'
+import {createThrustDetector} from './orb/thrust.mjs'
 import {createClashVisual,type ClashVisual} from './vfx/clash-visual'
 import {canSteer,createAimSender,followWeight,followYaw,stepAim} from './orb/steer.mjs'
 import {createVrStance,vrHandsWorld,vrIntentDir,type VrStance,type VrStanceResult} from './orb/vr-stance.mjs'
@@ -13,7 +14,7 @@ import {createAimGuide,type AimGuide} from './vfx/aim-guide'
 import {HOLD_REFRESH_S,createHolderBook,nearestPlayer} from './orb/holder.mjs'
 import {createOrbClock,type OrbClock} from './orb/clock.mjs'
 import {createLocalController} from './orb/controller.mjs'
-import {beamLook,fizzleLook,heldForCharge,orbLook,poseClock,stageOf,type BeamLook,type FizzleLook,type OrbAction,type OrbLook,type PoseClock} from './orb/timeline.mjs'
+import {beamLook,canInfuse,fizzleLook,heldForCharge,infuse,infuseLook,orbLook,poseClock,stageOf,type BeamLook,type InfuseLook,type FizzleLook,type OrbAction,type OrbLook,type PoseClock} from './orb/timeline.mjs'
 import {createPoseBridge,type PoseActor,type PoseBridge} from './pose-bridge'
 import {KiAudio} from './audio/ki-audio'
 import {findAvatarParts,measureAvatarHue,type AvatarHue} from './avatar-color'
@@ -59,6 +60,21 @@ const noopSubscribe=()=>()=>{}
  */
 const myColor={key:'',hue:null as number|null,checkedAt:-Infinity,last:null as AvatarHue|null}
 const hueBook=new Map<string,number|null>()
+/** Colours this far apart (deg of hue) can show the winner's colour creeping into the loser's beam; closer ones (and white / silver / black) rely on the shape alone. */
+const INVADE_MIN_HUE_DEG=40
+const hueGap=(a:number|null|undefined,b:number|null|undefined)=>{
+ if(a==null||b==null||a>=360||b>=360)return 0
+ const d=Math.abs(a-b)%360;return Math.min(d,360-d)
+}
+/** VR: a short buzz on the controllers (the holding hand, or both). Haptics are decoration: failures are ignored. */
+function buzz(session:XRSession|null|undefined,hand:string|null,intensity:number,ms:number){
+ if(!session)return
+ for(const src of session.inputSources??[]){
+  if(hand&&src.handedness!==hand)continue
+  const h=(src.gamepad as {hapticActuators?:{pulse?:(v:number,ms:number)=>unknown}[]}|undefined)?.hapticActuators?.[0]
+  try{h?.pulse?.(intensity,ms)}catch{/* not supported */}
+ }
+}
 const RECHECK_S=5
 /** Console line only when the value for this tag changed (diagnosing production colour sync without spam). */
 const logged=new Map<string,string>()
@@ -150,6 +166,10 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   // Reused look objects (orbLook / beamLook / fizzleLook write into them).
   look:orbLook(null),scaledLook:orbLook(null),beamLooks:Array.from({length:BEAM_SLOTS},()=>beamLook(null)),fizzle:fizzleLook(null),
   pub:{userId:'',origin:[0,0,0],dir:[0,0,1],head:0,live:false,stage:1},
+  infuseLooks:Array.from({length:BEAM_SLOTS},()=>infuseLook(null,0,0)),standings:Array.from({length:BEAM_SLOTS},()=>({}) as ClashStanding),
+  // VR: pushing the hands forward is a press; rings that reach my palms (pushed back) buzz.
+  thrust:createThrustDetector(),thrustPt:[0,0,0],thrustDir:[0,0,1],backPh:[0,0],
+  fxShown:[] as unknown[],
  }),[])
 
  /** feet / yaw / VR state of a user this frame (camera fallback when the host gives no movement). */
@@ -250,6 +270,19 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  }
  const fireRef=useRef(computeFire);fireRef.current=computeFire
 
+ /** A press (click / use button / trigger / VR push) while my beam plays: more ki, sent to everyone in batches. */
+ function infusePress(id:string,now:number){
+  const a=book.get(id)
+  if(!a||!canInfuse(a,poseClock(a,now)))return false
+  infuse(a,now)
+  if(hub.liveClashOf(id))hub.press(id,now)
+  pushes.current.pending++
+  audioRef.current?.thump(1)
+  buzz(get().gl.xr.getSession?.(),null,.25,18)
+  return true
+ }
+ const infuseRef=useRef(infusePress);infuseRef.current=infusePress
+
  const controller=useMemo(()=>createLocalController({
   book,now:clock.now,
   getLocalId:()=>latest.current.localId,
@@ -260,11 +293,14 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   isEnabled:()=>!latest.current.preview,
   // In a beam clash every press pushes (sent in batches from the frame loop) instead of starting a charge.
   intercept:()=>{
-   const id=latest.current.localId
-   const c=id?hub.anyClashOf(id):null
-   if(!id||!c)return false
+   const id=latest.current.localId,now=clock.now()
+   if(!id)return false
+   // While my beam plays, every press pours more ki into it (alone or in a clash, where it also pushes).
+   if(infusePress(id,now))return true
+   const c=hub.anyClashOf(id)
+   if(!c)return false
    // Live: a push. Just over (the burst still playing): swallowed, so mashing on does not start a charge.
-   if(!c.result){hub.press(id,clock.now());pushes.current.pending++}
+   if(!c.result){hub.press(id,now);pushes.current.pending++}
    return true
   },
  }),[book,clock,hub,refreshMyHue])
@@ -321,11 +357,18 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     if(e.c!==null||!hueBook.has(e.senderId))hueBook.set(e.senderId,e.c)
    }
    const now=clock.now()
-   if(e.t==='hold'){holders.event(e.senderId,e.on);return}
+   if(e.t==='hold'){holders.event(e.senderId,e.on);if(e.on)book.seen(e.senderId,now);return}
    if(e.t==='charge'){holders.charge(e.senderId);if(rate.allow(e.senderId,performance.now()))book.begin(e.senderId,now)}
    else if(e.t==='fire')book.release(e.senderId,now,{charge:e.charge,origin:e.origin,dir:e.dir})
    else if(e.t==='aim'){if(aimRate.allow(e.senderId,performance.now()))book.aim(e.senderId,e.dir)}
-   else if(e.t==='push'){if(pushRate.allow(e.senderId,performance.now()))hub.press(e.senderId,now,e.n)}
+   else if(e.t==='push'){
+    if(pushRate.allow(e.senderId,performance.now())){
+     if(hub.liveClashOf(e.senderId))hub.press(e.senderId,now,e.n)
+     // Their beam swells and lasts longer here too.
+     const a=book.get(e.senderId)
+     if(a&&canInfuse(a,poseClock(a,now))){infuse(a,now,e.n);audioRef.current?.thump(.6)}
+    }
+   }
    else if(e.t==='clash')hub.referee(e.senderId,e.foe,e.p,e.r,now)
    else book.cancel(e.senderId,now)
   })
@@ -378,7 +421,8 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const sendClash=(now:number,real:number)=>{
   const st=latest.current,id=st.localId,p=pushes.current
   if(!id||!st.events||st.preview){p.pending=0;return}
-  if(p.pending>0&&!hub.liveClashOf(id))p.pending=0
+  const myA=book.get(id)
+  if(p.pending>0&&!hub.liveClashOf(id)&&!(myA&&canInfuse(myA,poseClock(myA,now))))p.pending=0
   if(p.pending>0&&real-p.sentAt>=.1){const n=Math.min(3,p.pending);p.pending-=n;p.sentAt=real;st.events.emit(st.channel,makePush(n));stats.current.sent++}
   for(const c of hub.clashes() as (Clash&{finalSent?:boolean})[]){
    if(c.a!==id||c.finalSent||!owns(c.actionA))continue
@@ -536,16 +580,46 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
      const pub=s.pub;pub.userId=a.userId;s.beamOrigin.toArray(pub.origin);s.beamDir.toArray(pub.dir);pub.head=b.head;pub.live=b.active&&canSteer(c);pub.stage=b.stage
      hub.publish(a,pub,now)
      const k=hub.clashOf(a),pushing=!!k&&!k.clash.result
+     let duel:ClashStanding|null=null,invade=0,foe=null
      if(k&&b.active){
       s.tmp.fromArray(k.clash.point).sub(s.beamOrigin)
       if(s.tmp.lengthSq()>1e-6)s.beamDir.copy(s.tmp.normalize())
-      b.head=Math.min(b.head,clashedHead(k.clash,k.side,pub.origin,now))
-      // The clash point draws its own star; the heads' impact flares would stack into a white blob there.
-      if(!k.clash.result){b.impact.alpha*=.25;b.impact.size*=.6}
+      const reach=b.head,toPoint=clashedHead(k.clash,k.side,pub.origin,now)
+      b.head=Math.min(reach,toPoint)
+      if(pushing){
+       // The gauge is the beams themselves (spec-beam-v3 H1–H3): thicker / thinner, frayed, rings pushed back,
+       // the winner's head pressing in and, near the end, opening to swallow the other beam.
+       duel=clashStanding(k.clash,k.side,s.standings[slot])
+       const span=Math.hypot(k.clash.originB[0]-k.clash.originA[0],k.clash.originB[1]-k.clash.originA[1],k.clash.originB[2]-k.clash.originA[2])
+       // Swallowing reaches past the point, never closer than 1.5 m to the other's palms, at most 2.5 m.
+       if(duel.mouth>0)b.head=Math.min(reach,toPoint+duel.mouth*Math.min(2.5,Math.max(0,(1-duel.share)*span-1.5)))
+       const foeId=k.side==='a'?k.clash.b:k.clash.a
+       const mineHue=a.userId===st.localId?myColor.hue:hueBook.get(a.userId),foeHue=foeId===st.localId?myColor.hue:hueBook.get(foeId)
+       if(duel.adv<0&&hueGap(mineHue,foeHue)>=INVADE_MIN_HUE_DEG){invade=-duel.adv*.6*toPoint;foe=paletteOf(foeId).cyan}
+       // My palms, pushed back: each ring that arrives buzzes (VR).
+       if(a.userId===st.localId&&duel.back>.05)for(let r=0;r<2;r++){
+        const ph=(now*duel.backHz+r*.5)%1
+        if(ph<s.backPh[r])buzz(state.gl.xr.getSession?.(),null,.3+.5*duel.back,40)
+        s.backPh[r]=ph
+       }
+       // The clash point draws its own star; the heads' impact flares would stack into a white blob there.
+       b.impact.alpha*=.25;b.impact.size*=.6
+      }
       if(b.tail>=b.head)b.active=false
      }
+     // VR: pushing my hands forward along the beam is a press.
+     if(a.userId===st.localId&&(c.phase==='thrust'||c.phase==='beam')){
+      const act=s.actors.get(a.userId),vs=act?.isInVR?stanceOf(act,now,null):null
+      if(vs){
+       s.thrustPt[0]=vs.point.x;s.thrustPt[1]=vs.point.y;s.thrustPt[2]=vs.point.z;s.beamDir.toArray(s.thrustDir)
+       if(s.thrust.step(s.thrustPt,s.thrustDir,now))infuseRef.current(a.userId,now)
+      }else s.thrust.reset()
+     }
+     const il=infuseLook(a,now,b.head,s.infuseLooks[slot])
+     if(import.meta.env.DEV)s.fxShown[slot]={userId:a.userId,head:b.head,radius:b.radius,fill:il.fill,flare:il.flare,presses:il.count,extra:a.extra??0,infused:a.infused??0,cut:!!a.cut,invade,
+      duel:duel?{share:duel.share,adv:duel.adv,thick:duel.thick,fray:duel.fray,back:duel.back,dome:duel.dome,mouth:duel.mouth}:null}
      vis.beams[slot].setPalette(paletteOf(a.userId))
-     vis.beams[slot++].update({beam:b,fizzle:null,origin:s.beamOrigin,dir:s.beamDir,time:now,clashing:pushing})
+     vis.beams[slot++].update({beam:b,fizzle:null,origin:s.beamOrigin,dir:s.beamDir,time:now,clashing:pushing,infuse:il,duel,invade,foe})
      if(hearing)audio!.beam(a,c,b,s.beamOrigin,s.beamDir)
     }else if(isOwner&&!c.fired){
      const f:FizzleLook=fizzleLook(c,s.fizzle)
@@ -554,7 +628,7 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    }
    for(const a of book.actions())show(a,a===owner)
    for(const a of book.trail())show(a,false)
-   for(let i=slot;i<BEAM_SLOTS;i++)vis.beams[i].hide()
+   for(let i=slot;i<BEAM_SLOTS;i++){vis.beams[i].hide();if(import.meta.env.DEV)s.fxShown[i]=null}
    // The clash point is drawn by the orb whose beam is the referee's side (once per screen).
    let drawn:Clash|null=null
    for(const c of hub.clashes())if(owns(c.actionA)){drawn=c;break}
@@ -588,6 +662,7 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     beamLook:s.beamLooks[0].active?{stage:s.beamLooks[0].stage,radius:s.beamLooks[0].radius,length:s.beamLooks[0].length,core:s.beamLooks[0].core,sheath:s.beamLooks[0].sheath,impact:{...s.beamLooks[0].impact},muzzle:{...s.beamLooks[0].muzzle},rings:s.beamLooks[0].rings.length}:null,
     kiColor:{mine:myColor.hue,key:myColor.key,last:myColor.last,others:Object.fromEntries(hueBook),orb:link.palette.key},
     clashes:hub.clashes().map(c=>({a:c.a,b:c.b,p:c.p,result:c.result,startedAt:c.startedAt,endedAt:c.endedAt,point:[...c.point],remoteSeen:c.remoteSeen,mine:owns(c.actionA)||owns(c.actionB)})),hubBeams:hub.beamCount(),pending:pushes.current.pending,
+    fx:s.fxShown.slice(0,BEAM_SLOTS),
     controller:controller.state,events:st.events?'instance-event':'unavailable',stats:{...stats.current},now,
    }
   }

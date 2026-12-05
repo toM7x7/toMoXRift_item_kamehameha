@@ -1,7 +1,7 @@
 // The local user's side: every input path → one idempotent gate → the action book + one event.
 // No React / three here (unit-tested in tests/controller.test.mjs).
 import {createUseGate,createTriggerWatcher} from './input.mjs'
-import {AUTO_CHARGE_S,MAX_HOLD_S,canFire,canStartAfter,chargeAt} from './timeline.mjs'
+import {AUTO_CHARGE_S,canFire,canStartAfter,chargeAt} from './timeline.mjs'
 import {makeCancel,makeCharge,makeFire} from './channel.mjs'
 
 /**
@@ -97,13 +97,12 @@ export function createLocalController({book,now,getLocalId,emit,computeFire,isEn
    if(gate.pressed||!canStart(now()))return false
    return !!begin(true)
   },
-  /** Per frame: auto release (おまかせ) and the MAX_HOLD_S safety release. */
+  /** Per frame: the auto release of おまかせ. A held charge has no limit: it is released only by letting go. */
   tick(){
    const id=getLocalId(),action=id?book.get(id):null
    if(!action||action.releasedAt!=null)return null
    const heldFor=now()-action.startedAt
    if(action.auto&&heldFor>=AUTO_CHARGE_S)return finish()
-   if(heldFor>=MAX_HOLD_S){gate.reset();return finish()}
    return null
   },
   /** Abort (unmount, leaving): a charging action becomes a fizzle for everyone. */

@@ -4,7 +4,7 @@
 
 | アイテム | フォルダー | 中身 |
 |---|---|---|
-| チャージ気功波 | [items/ki-charge-orb](items/ki-charge-orb) | 手のひらの気の玉。「使う」を押し続けて溜め、離すと両手で光線を放つ。向かい合った光線は押し合いになる。光の色は撃つ人のアバターから拾う |
+| チャージ気功波 | [items/ki-charge-orb](items/ki-charge-orb) | 手のひらの気の玉。「使う」を押し続けて溜め、離すと両手で光線を放つ。放ったあとも連打で光線が太く長くなる。向かい合った光線は押し合いになり、勝ち負けは色でなく太さと形で見える。光の色は撃つ人のアバターから拾う |
 | 連弾気弾（仮） | [items/ki-volley](items/ki-volley) | 左右の手で交互に黄色い気弾を連射する。待っている手の玉に光の輪が重なった瞬間に撃つと「ジャスト」。締めの一発つき |
 | 指先の大玉（仮） | [items/ki-giant-orb](items/ki-giant-orb) | 人差し指を天に立てて溜めると、頭上の玉が育つ（満タンで直径 20 m）。指を振り下ろして放ち、「使う」の連打で両手で押しこむ。地面にめり込んで大爆発 |
 
@@ -17,6 +17,8 @@
 
 - `src/orb/` 溜め・光線・撃ちあいの決まり（three.js に頼らない純粋な処理。`npm test` で試験）
 - `src/vfx/` 玉・光線・衝突点の見た目（シェーダー）
+- `src/orb/thrust.mjs` VR で両手を前へ突き出す動きを「押す」1 回として数える
+- 連打・押しあいの仕様は `docs/spec-beam-v3.md`
 - `src/avatar-color.ts` アバターのテクスチャから色を拾う（XRift のアバター最適化のアトラス材質に対応）
 - `src/pose-lib/` 全身ポーズ（[xrift-avatar-pose-control](https://github.com/toM7x7/xrift-avatar-pose-control) の写し。出どころは `SOURCE.json`。3 つのアイテムに同じ写しが入っている）
 
