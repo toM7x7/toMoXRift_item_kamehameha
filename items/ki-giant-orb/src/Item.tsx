@@ -8,11 +8,12 @@ import {HOLD_REFRESH_S,createHolderBook} from './orb/holder.mjs'
 import {createGiantBook} from './giant/book.mjs'
 import {channelFor,createRateGate,grabIdFor,interactIdFor,makeHold,readEvent} from './giant/channel.mjs'
 import {createGiantController} from './giant/controller.mjs'
-import {BEAT_S,BOOM_S,FULL_S,STAGE_UP_AT,beatOf,boomRadius,heatOf,radiusOf,sizeOf,stageOf} from './giant/rules.mjs'
+import {BEAT_S,BOOM_S,FULL_S,STAGE_UP_AT,beatOf,boomRadius,heatOf,liftOf,radiusOf,sizeOf,stageOf} from './giant/rules.mjs'
 import {createGiantBridge,type GiantBridge,type PoseActor} from './giant-bridge'
 import {createGiantVfx,type BallLook,type GiantVfx} from './vfx/giant-vfx'
 import {createPushVfx,type PushVfx} from './vfx/push-vfx'
 import {GiantAudio} from './audio/giant-audio'
+import {createWorldRay} from './giant/world-ray'
 
 export interface ItemProps{position?:[number,number,number];rotation?:[number,number,number];scale?:number}
 
@@ -33,6 +34,7 @@ const WAVE_TRAVEL_S=.14,PUSH_FX_S=.6
 /** 骨が読めないときの両手の間の見当（押す構え）。 */
 const PALMS_GUESS={right:0,up:1.45,forward:.55}
 /** 一押しで玉がへこむ深さ（半径の割合）と戻り。 */
+const MAX_AIM_M=160,WALL_BACK_M=1,GROUND_PROBE_UP_M=40
 const PUSH_SQUASH=.07
 const squashEnv=(s:number)=>s<0?0:s<.04?s/.04:Math.exp(-(s-.04)*9)
 
@@ -110,16 +112,27 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   if(bridgeRef.current?.getTip(a.userId,out))return
   avatarPoint(a.feet,a.yaw,a.eyeHeight,TIP_GUESS,out)
  }
- /** 溜めている玉の中心：指先の上に、下の端が指先に触れるように乗る。 */
- const centerOnTip=(a:PoseActor,r:number,out:Vector3)=>{tipOf(a,out);out.y+=r*(1-TIP_SINK);return out}
+ /** 溜めている玉の中心：小さいうちは下の端が指先に触れて乗る。大きくなるほど指先から浮かぶ（撃つ人の三人称のカメラが玉の中に入らない）。 */
+ const centerOnTip=(a:PoseActor,r:number,out:Vector3)=>{tipOf(a,out);out.y+=r*(1-TIP_SINK)+liftOf(r);return out}
 
- const aimRef=useRef(()=>null as {eye:number[];dir:number[];feet:number[];groundY:number}|null)
+ const worldRay=useMemo(()=>createWorldRay(()=>get().scene,o=>{for(let p:Object3D|null=o;p;p=p.parent)if(p===root.current)return true;return false}),[get])
+ type Aim={eye:number[];dir:number[];feet:number[];groundY:number;hit:number[]|null;hitIsWall:boolean;ground:(x:number,z:number,y:number|null)=>number|null}
+ const aimRef=useRef(()=>null as Aim|null)
  aimRef.current=()=>{
   const id=latest.current.localId,a=id?resolveActor(id,true):null
   if(!a)return null
   readCamera()
   const d=import.meta.env.DEV&&aimOverride.current?aimOverride.current:s.camDir
-  return {eye:[s.cam.x,s.cam.y,s.cam.z],dir:[d.x,d.y,d.z],feet:[a.feet.x,a.feet.y,a.feet.z],groundY:a.feet.y}
+  // 狙いは視線の向き。線は（三人称でカメラが下がっても向きがずれないよう）頭から引く。VR・一人称はカメラが頭
+  const thirdPerson=!a.isInVR&&s.cam.distanceTo(s.tmp.set(a.feet.x,a.feet.y+a.eyeHeight,a.feet.z))>.6
+  const eye=thirdPerson?s.tmp:s.cam
+  const hit=worldRay.cast(eye,d,MAX_AIM_M)
+  // 壁に当たったら、壁の手前の足もとを狙う
+  const wall=!!hit&&hit.normalY<.35
+  let hp:number[]|null=hit?[...hit.point]:null
+  if(hp&&wall){const hl=Math.hypot(d.x,d.z)||1;hp[0]-=d.x/hl*WALL_BACK_M;hp[2]-=d.z/hl*WALL_BACK_M}
+  return {eye:[eye.x,eye.y,eye.z],dir:[d.x,d.y,d.z],feet:[a.feet.x,a.feet.y,a.feet.z],groundY:a.feet.y,hit:hp,hitIsWall:wall,
+   ground:(x,z,y)=>worldRay.groundAt(x,z,y!=null?y+2:a.feet.y+a.eyeHeight+GROUND_PROBE_UP_M)}
  }
  const centerRef=useRef((_held:number)=>null as number[]|null)
  centerRef.current=held=>{

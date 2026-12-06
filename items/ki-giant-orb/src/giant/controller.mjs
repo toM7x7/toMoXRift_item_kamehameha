@@ -15,12 +15,13 @@ export const COOLDOWN_S=.6
 export const AUTO_HOLD_S=3.4,AUTO_PUSHES=10,AUTO_PUSH_GAP_S=.17
 
 /**
+ * aim の hit：視線がワールドに当たった点。ground：その場所の地面の高さを測る（狙いを押し出したとき用）。
  * @param {{
  *  book: ReturnType<import('./book.mjs').createGiantBook>,
  *  now: () => number,
  *  getLocalId: () => string | null,
  *  emit: (payload: object) => void,
- *  aim: () => ({eye:number[], dir:number[], feet:number[], groundY:number} | null),
+ *  aim: () => ({eye:number[], dir:number[], feet:number[], groundY:number, hit?:number[]|null, hitIsWall?:boolean, ground?:(x:number,z:number,y:number|null)=>number|null} | null),
  *  ballCenter: (held:number) => (number[] | null),
  *  isEnabled?: () => boolean,
  * }} deps
@@ -30,7 +31,14 @@ export function createGiantController({book,now,getLocalId,emit,aim,ballCenter,i
  let auto=null,last=null
  const boomSent=new WeakSet()
  const ready=()=>!!getLocalId()&&isEnabled()
- const target=r=>{const a=aim();return a?{t:aimTarget(a.eye,a.dir,a.feet,a.groundY,r),groundY:a.groundY}:null}
+ const target=r=>{
+  const a=aim();if(!a)return null
+  const t=aimTarget(a.eye,a.dir,a.feet,a.groundY,r,[0,0,0],a.hit??null)
+  // 視線の当たった所から動かした（押し出した・当たらなかった）ときは、その場所の地面を測り直す
+  const moved=!a.hit||Math.hypot(t[0]-a.hit[0],t[2]-a.hit[2])>.05||a.hitIsWall
+  if(moved&&a.ground){const g=a.ground(t[0],t[2],a.hit&&!a.hitIsWall?t[1]:null);if(g!=null&&Number.isFinite(g))t[1]=g}
+  return {t,groundY:t[1]}
+ }
 
  function start(t){
   const id=getLocalId()

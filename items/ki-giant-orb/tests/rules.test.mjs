@@ -52,3 +52,34 @@ test('狙い：近すぎ・上向きは範囲に収める',()=>{
  assert.ok(Math.hypot(up[0],up[2])<=70+1e-9&&up[2]<0)
  assert.ok(boomRadius(10)>boomRadius(1))
 })
+
+test('空から撃つ：視線が当たった地面（30 m 下）で爆発する、空中では爆発しない',()=>{
+ const r=MAX_R,feet=[0,30,0],eye=[0,31.6,0],dir=[0,-.6,-.8]
+ const hit=[0,0,-42]
+ const t=aimTarget(eye,dir,feet,feet[1],r,[0,0,0],hit)
+ assert.equal(t[1],0);assert.ok(Math.hypot(t[0],t[2])>=minTargetDist(r)-1e-9)
+ const f=createFlight({origin:[0,31.6+r,0],target:t,radius:r,groundY:t[1],t0:0})
+ for(let s=0;s<30&&f.boomAt==null;s+=.25)advanceFlight(f,s)
+ assert.ok(f.boomAt!=null,'爆発する');assert.ok(Math.abs(f.boomPos[1]-0)<1e-6,`爆発の高さ ${f.boomPos[1]}`)
+ assert.ok(f.boomAt<20,`時間切れより前 ${f.boomAt}`)
+})
+
+test('真下を見たとき：視線の水平の向きへ、爆発の外まで押し出す（撃った本人は巻きこまれない）',()=>{
+ for(const r of [.3,2.6,MAX_R]){
+  const t=aimTarget([0,1.6,0],[0,-1,-.001],[0,0,0],0,r,[0,0,0],[0,0,0])
+  const d=Math.hypot(t[0],t[2])
+  assert.ok(d>=boomRadius(r)+2-1e-6,`r=${r} d=${d}`);assert.ok(t[2]<0,'前へ')
+ }
+ // 後ろの地面に当たっても前へ
+ const t=aimTarget([0,1.6,0],[0,-.3,-1],[0,0,0],0,1,[0,0,3])
+ assert.ok(t[2]<0)
+})
+
+test('押す：狙いの高さ（そこの地面）へ合わせる、沈み始めたら変えない',()=>{
+ const f=createFlight({origin:[0,5,0],target:[0,0,-40],radius:1,groundY:0,t0:0})
+ pushFlight(f,.5,[0,-3,-40]);advanceFlight(f,.6)
+ assert.equal(f.groundY,-3)
+ for(let s=.6;s<30&&!f.sinking;s+=.1)advanceFlight(f,s)
+ const g=f.groundY;pushFlight(f,f.t,[0,9,-40]);advanceFlight(f,f.t+.05)
+ assert.equal(f.groundY,g)
+})

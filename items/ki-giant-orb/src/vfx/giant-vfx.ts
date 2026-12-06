@@ -381,8 +381,8 @@ void main() {
   float inside = 1. - step(1.04, d);
   float density = 1. - clamp(d, 0., 1.);
 
-  // 内側でも最大約0.25。白い芯や強い鼓動は重ねない。
-  float a = mix(.018, .15 + .10 * density, inside);
+  // 内側は薄い赤い霧だけ（最大約0.12）。明るいワールド（雪・昼の空）に加算しても白く飛ばない。
+  float a = mix(.018, .07 + .05 * density, inside);
   float wisps = .92 + .08 * sin(
     dot(normalize(vLocal), vec3(9., 7., 11.)) + vSeed * 17.);
   a *= wisps;
@@ -534,7 +534,8 @@ void main() {
   float size;
   if (aPart < .5) {
     float t = clamp(age / .55, 0., 1.);
-    size = radius * mix(1., 2.4, t) * 1.16;
+    // 段が上がる輪は玉の 1.3 倍まで（撃つ人のカメラを通り過ぎない）
+    size = radius * mix(1., 1.12, t) * 1.16;
   } else {
     size = radius * 1.25;
     vGate *= 1. - step(.15, age);

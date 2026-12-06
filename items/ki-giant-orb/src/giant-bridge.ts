@@ -4,6 +4,9 @@ import {selectActorRig,type ActorRigSelection} from './pose-lib/adapters/xrift.m
 import {authoringRig} from './pose-lib/authoring/rig.mjs'
 import {sampleKey} from './pose-lib/authoring/clip.mjs'
 import {applyAuthoredPose} from './pose-lib/authoring/solve.mjs'
+import {setWorldRotation} from './pose-lib/authoring/math.mjs'
+import {worldQuaternionOf} from './pose-lib/world.mjs'
+import {THROW_S,WIND_S} from './giant/rules.mjs'
 import type {ActionClip,AuthoredPoseMetrics} from './pose-lib/authoring/types.d.mts'
 import {sampleGiant} from './giant/sample.mjs'
 import clipJson from './pose/giant.v1.json'
@@ -55,6 +58,28 @@ const ORB_LIFT_M=.05
 /** 手のひらの中心から人差し指の先まで（m、腰 0.95 m の体）。 */
 const TIP_M=.15
 const tipA=new Vector3(),UP=new Vector3(0,1,0),headingQ=new Quaternion(),handQ=new Quaternion()
+const sA=new Vector3(),sB=new Vector3(),sD=new Vector3(),sQ=new Quaternion(),sW=new Quaternion(),sI=new Quaternion(),sR=new Quaternion()
+/**
+ * 人差し指をまっすぐ立てる。指の曲げは「そのアバターの基本の手の形」からの差で当たるので、基本の手がゆるく曲がった
+ * アバターでは「曲げ 0」でも曲がったまま残る。そこで、手首→人差し指の付け根の線にそって、付け根から先まで向きをそろえる。
+ */
+function straightenIndex(hand:Object3D|undefined,bones:Object3D[],weight:number){
+ if(!hand||bones.length<2||weight<=0)return
+ hand.updateWorldMatrix(true,false);bones[0].updateWorldMatrix(true,true)
+ hand.getWorldPosition(sA);bones[0].getWorldPosition(sB)
+ sD.subVectors(sB,sA);if(sD.lengthSq()<1e-8)return
+ sD.normalize()
+ for(let i=0;i<bones.length;i++){
+  const b=bones[i],next=bones[i+1]??b.children.find(c=>(c as {isBone?:boolean}).isBone)
+  if(!next)break
+  b.getWorldPosition(sA);next.getWorldPosition(sB);sB.sub(sA)
+  if(sB.lengthSq()<1e-10)continue
+  sQ.setFromUnitVectors(sB.normalize(),sD)
+  if(weight<1)sQ.slerpQuaternions(sI.identity(),sQ,weight)
+  setWorldRotation(b,sW.copy(sQ).multiply(worldQuaternionOf(b,sR)))
+  b.updateWorldMatrix(false,true)
+ }
+}
 const realNow=()=>performance.now()/1000
 const within=(o:Object3D,a:Object3D)=>{for(let n:Object3D|null=o;n;n=n.parent)if(n===a)return true;return false}
 
@@ -191,6 +216,10 @@ export function createGiantBridge(scene:Scene,now:()=>number=realNow):GiantBridg
      }
      if(volleyFrame){e.last=applyAuthoredPose(e.found.rig,volleyFrame,{...common,state:e.state});frame=volleyFrame;frameHeading=yaw+Math.PI}
      if(!frame||!e.last)throw new Error('no frame')
+     // 指を立てている間（持つ・溜める・振り下ろし）は、人差し指をまっすぐに。押す構え（手のひら）に入ったら外す
+     {const idx=(info as {hands?:{right?:{fingers?:{name:string;bones:Object3D[]}[]}}}).hands?.right?.fingers?.find(f=>f.name==='index')
+      const a=e.act,tr=a?.releasedAt!=null?t-a.releasedAt:-1,pointing=!a||a.cancelledAt!=null?hw:tr<0?1:tr<WIND_S+THROW_S?1:Math.max(0,1-(tr-WIND_S-THROW_S)/.2)
+      if(idx)straightenIndex((e.found.rig as {bones?:Record<string,Object3D>}).bones?.rightHand,idx.bones,pointing)}
      for(const s of e.found.related)s.update()
      e.posed=captureBones(e.found.rig.skeleton,e.posed);e.solvedAt=t;e.solves++
      const l=e.last.handTargets.left?.point,r=e.last.handTargets.right?.point

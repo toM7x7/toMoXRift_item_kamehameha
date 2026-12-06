@@ -1,6 +1,6 @@
 // 512×512 Marketplace thumbnail: the original wooden mannequin (dev-assets/mannequin.glb) posed by the real bridge,
 // charging with the ball over its raised finger. Real lab render, no paint-over.
-// Usage: HOLD=4.2 CAM=10,0.6,19,0,6.8,0 node scripts/thumb.mjs [--save]   (dev server on 5351; these values made public/thumbnail.png)
+// Usage: HOLD=4.2 CAM=11,0.6,21,0,8.3,0 node scripts/thumb.mjs [--save]   (dev server on 5351; these values made public/thumbnail.png)
 import {chromium} from 'playwright'
 import {copyFileSync,existsSync,mkdirSync} from 'node:fs'
 import {join,resolve} from 'node:path'

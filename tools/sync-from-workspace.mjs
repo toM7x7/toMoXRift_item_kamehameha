@@ -1,12 +1,16 @@
 // 作業場所（XRift ワークスペース）から、このリポジトリへアイテムを写す。
 // 正本は作業場所の items/<名前>。ここは公開用の写し（気弾・エネルギー系をまとめる場所）。
-// 使い方: node tools/sync-from-workspace.mjs [ワークスペースのパス]
+// 使い方: node tools/sync-from-workspace.mjs [ワークスペースのパス] [--only 名前,名前]
+//   --only を付けると、そのアイテムだけ写す（ほかのアイテムの作業中の変更を出さないとき）
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 
 const repo = join(import.meta.dirname, '..')
-const ws = process.argv[2] ?? join(repo, '..', '..')
+const args = process.argv.slice(2)
+const onlyAt = args.indexOf('--only')
+const only = onlyAt >= 0 ? (args.splice(onlyAt, 2)[1] ?? '').split(',').filter(Boolean) : null
+const ws = args[0] ?? join(repo, '..', '..')
 // 写すアイテム（作業場所の items/ の名前）。増やすときはここへ足す
 const ITEMS = ['ki-charge-orb', 'ki-volley', 'ki-giant-orb']
 // 作業場所が git でないときに飛ばす物
@@ -34,7 +38,8 @@ const listFiles = (from) => {
   return out
 }
 
-for (const name of ITEMS) {
+for (const name of only ?? ITEMS) {
+  if (!ITEMS.includes(name)) throw new Error(`ITEMS にない: ${name}`)
   const from = join(ws, 'items', name), to = join(repo, 'items', name)
   if (!existsSync(from)) throw new Error(`見つからない: ${from}`)
   const files = listFiles(from).filter((f) => existsSync(join(from, f)))
