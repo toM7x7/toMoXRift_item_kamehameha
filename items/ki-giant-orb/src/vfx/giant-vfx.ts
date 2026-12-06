@@ -173,11 +173,12 @@ mat2 rotation(float a) {
 
 // 指定色のRGB値を直接出す。色変換チャンクは加えない。
 const PALETTE = /* glsl */ `
-const vec3 CORE = vec3(255., 243., 192.) / 255.;
-const vec3 SURFACE = vec3(255., 122., 26.) / 255.;
-const vec3 RIM = vec3(255., 45., 16.) / 255.;
-const vec3 SPOT = vec3(122., 10., 5.) / 255.;
-const vec3 GLOW = vec3(255., 74., 18.) / 255.;
+const vec3 CORE = vec3(246., 230., 255.) / 255.;
+const vec3 SURFACE = vec3(140., 52., 255.) / 255.;
+const vec3 RIM = vec3(92., 22., 210.) / 255.;
+const vec3 SPOT = vec3(38., 6., 74.) / 255.;
+const vec3 GLOW = vec3(156., 70., 255.) / 255.;
+const vec3 SPARK = vec3(236., 214., 255.) / 255.;
 `
 
 const NOISE = /* glsl */ `
@@ -309,7 +310,7 @@ void main() {
   field = clamp(field + (detail - .5) * .16 * sink, 0., 1.);
 
   vec3 c = mix(RIM, SURFACE, smoothstep(.22, .58, field));
-  c = mix(c, CORE, smoothstep(.57, .85, field) * (.5 + .35 * heat));
+  c = mix(c, CORE, smoothstep(.62, .9, field) * (.3 + .25 * heat));
 
   // Sunspots: one octave of value noise cut by a threshold shows its square cells, so the lookup is
   // turned off the grid axes and warped by the surface field, and the edge is softened.
@@ -321,20 +322,31 @@ void main() {
 
   float facing = clamp(dot(normalize(vNormal), normalize(vView)), 0., 1.);
   float middle = pow(facing, 2.5);
-  c = mix(c, CORE, middle * (.12 + .16 * heat));
+  c = mix(c, CORE, middle * (.05 + .08 * heat));
 
   float fresnel = pow(1. - facing, 2.4);
   c = mix(c, RIM, fresnel * .88);
   c += RIM * fresnel * .28;
-  c = mix(c, CORE, heat * .12 * (1. - fresnel));
+  c = mix(c, CORE, heat * .05 * (1. - fresnel));
 
   float contact = exp(-abs(vHeight) * 20.) * sink;
   c = mix(c, CORE, contact * .96);
 
+  // ばちばち：表面を走る細い稲妻。14 回/秒で形を変え、出る場所はまだら。押しこむ（pulse）と増える
+  float tick = floor(uTime * 14. + vSeed * 7.);
+  float blink = step(.45 - .3 * pulse, fract(sin(tick * 91.7 + vSeed * 13.) * 437.5));
+  float vein = abs(noise3(direction * 4.6 + vec3(tick * 1.7, vSeed * 13., 3.)) - .5);
+  float vein2 = abs(noise3(direction * 9.3 + vec3(-tick * 2.3, 5., vSeed * 7.)) - .5);
+  float bolt = (1. - smoothstep(0., .012 + .01 * pulse, vein)) + .5 * (1. - smoothstep(0., .008, vein2));
+  float spotsOn = smoothstep(.5 - .15 * pulse, .7, noise3(direction * 2.2 + vec3(0., floor(uTime * 6.) * 3.1, vSeed * 5.)));
+  float crackle = clamp(bolt * spotsOn * blink, 0., 1.) * (.35 + .4 * heat + .9 * pulse);
+  c = mix(c, SPARK, clamp(crackle, 0., 1.) * .9);
+
   // 満タンでも表面の橙が読めるように（2 倍まで上げると芯が白く飛んだ）
-  float a = mix(.62, 1.22, heat) * (1. + .35 * pulse);
+  float a = mix(.42, .8, heat) * (1. + .3 * pulse);
   a *= .88 + .12 * field;
   a += contact * .45;
+  a += crackle * 1.6;
   a *= 1. - .72 * vClear;
   gl_FragColor = vec4(c * a, 1.);
 }

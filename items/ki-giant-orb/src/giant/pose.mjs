@@ -4,20 +4,19 @@
 import {FULL_S,LAUNCH_S,THROW_S,WIND_S,beatOf,heatOf} from './rules.mjs'
 
 export const IN_S=.35,OUT_S=.6,THROW_HOLD_S=.22,TO_PUSH_S=.3,BOOM_HOLD_S=.5
-/** 一押しの姿勢：出る・保つ・戻る（s）。 */
-export const SHOVE_OUT_S=.07,SHOVE_HOLD_S=.04,SHOVE_BACK_S=.22
+/** 押しこみの構え：両手を突き出すまで（s）と、やめて戻るまで（s）。 */
+export const PRESS_IN_S=.12,PRESS_OUT_S=.35
 
 const clamp=(x,a,b)=>Math.min(b,Math.max(a,x))
 const smooth=u=>{u=clamp(u,0,1);return u*u*(3-2*u)}
 const inOutSine=u=>-(Math.cos(Math.PI*clamp(u,0,1))-1)/2
 const outCubic=u=>{u=clamp(u,0,1);return 1-(1-u)**3}
 
-/** 一押しの出具合（0..1）。s は押してからの秒。 */
-export function shoveEnvelope(s){
- if(!(s>=0))return 0
- if(s<SHOVE_OUT_S)return smooth(s/SHOVE_OUT_S)
- if(s<SHOVE_OUT_S+SHOVE_HOLD_S)return 1
- return 1-inOutSine((s-SHOVE_OUT_S-SHOVE_HOLD_S)/SHOVE_BACK_S)
+/** 押しこみの出具合（0..1）：押している間は突き出したまま、やめたら戻る。 */
+export function pressEnvelope(act,now){
+ if(act.pressOn)return smooth((now-act.pressAt)/PRESS_IN_S)
+ if(!Number.isFinite(act.pressAt))return 0
+ return 1-inOutSine((now-act.pressAt)/PRESS_OUT_S)
 }
 
 export function createGiantSampler({lerpFrame,resolvedKeys}){
@@ -50,8 +49,15 @@ export function createGiantSampler({lerpFrame,resolvedKeys}){
    else if(tr<WIND_S+THROW_S){frame=lerpFrame(keys.wind,keys.throw,outCubic((tr-WIND_S)/THROW_S));phase='throw'}
    else{
     const s=tr-WIND_S-THROW_S
-    const lastPush=act.pushes.length?act.pushes[act.pushes.length-1]:-Infinity
-    const stance=lerpFrame(keys.push,keys.shove,shoveEnvelope(now-lastPush))
+    const p=pressEnvelope(act,now)
+    const stance=lerpFrame(keys.push,keys.shove,p)
+    // 押しこんでいる間は腕が重さで震える
+    if(p>0){
+     const w=.006*p,tr=Math.sin(now*2*Math.PI*11)*w,tr2=Math.sin(now*2*Math.PI*13+1)*w
+     if(stance.hands.right)stance.hands.right.position[1]+=tr
+     if(stance.hands.left)stance.hands.left.position[1]+=tr2
+     stance.pelvis.offset[1]-=.02*p
+    }
     frame=s<THROW_HOLD_S?lerpFrame(keys.throw,keys.throw,0):lerpFrame(keys.throw,stance,smooth((s-THROW_HOLD_S)/TO_PUSH_S))
     phase=s<THROW_HOLD_S?'throw':'push'
    }

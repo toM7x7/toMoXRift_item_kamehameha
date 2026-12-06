@@ -18,10 +18,10 @@ export const makeHold=on=>({v:1,t:'hold',on:!!on})
 /** 溜めている（ago：もう溜めた秒。4 秒ごとにくり返す）。 */
 export const makeCharge=ago=>({v:1,t:'charge',ago:round(Math.max(0,Math.min(600,ago)),2)})
 export const makeCancel=()=>({v:1,t:'cancel'})
-export const makeFire=({held,origin,target,groundY})=>({v:1,t:'fire',held:round(held,3),origin:vec(origin),target:vec(target),g:round(groundY)})
-export const makePush=target=>({v:1,t:'push',target:vec(target)})
-/** 狙いだけ変えた（視線を追う。0.2 秒に 1 回まで）。 */
-export const makeAim=target=>({v:1,t:'aim',target:vec(target)})
+/** 放つ。target はぶつかるときの玉の中心、hit は爆発の位置。 */
+export const makeFire=({held,origin,target,hit,groundY})=>({v:1,t:'fire',held:round(held,3),origin:vec(origin),target:vec(target),hit:vec(hit),g:round(groundY)})
+/** 押しこむ（押している間 0.5 秒ごとに on をくり返す）／やめる。 */
+export const makePress=on=>({v:1,t:'press',on:!!on})
 export const makeBoom=pos=>({v:1,t:'boom',pos:vec(pos)})
 
 /**
@@ -37,14 +37,13 @@ export function readEvent(event){
   case 'charge':return finite(p.ago)&&p.ago>=0&&p.ago<=600?{senderId,t:'charge',ago:p.ago}:null
   case 'cancel':return {senderId,t:'cancel'}
   case 'fire':{
-   const origin=readVec(p.origin),target=readVec(p.target)
-   if(!origin||!target||!finite(p.held)||p.held<0||p.held>600||!finite(p.g)||Math.abs(p.g)>MAX_COORD)return null
-   // 玉と狙いが離れすぎ（狙いは足元から 70 m まで、玉は頭上 20 m まで）
+   const origin=readVec(p.origin),target=readVec(p.target),hit=p.hit===undefined?null:readVec(p.hit)
+   if(!origin||!target||p.hit!==undefined&&!hit||!finite(p.held)||p.held<0||p.held>600||!finite(p.g)||Math.abs(p.g)>MAX_COORD)return null
+   // 玉と狙いが離れすぎ（狙いは足元から 40 m ほど、玉は頭上 20 m まで）
    if(Math.hypot(target[0]-origin[0],target[2]-origin[2])>120)return null
-   return {senderId,t:'fire',held:p.held,origin,target,groundY:p.g}
+   return {senderId,t:'fire',held:p.held,origin,target,hit:hit??[target[0],p.g,target[2]],groundY:p.g}
   }
-  case 'push':{const target=readVec(p.target);return target?{senderId,t:'push',target}:null}
-  case 'aim':{const target=readVec(p.target);return target?{senderId,t:'aim',target}:null}
+  case 'press':return typeof p.on==='boolean'?{senderId,t:'press',on:p.on}:null
   case 'boom':{const pos=readVec(p.pos);return pos?{senderId,t:'boom',pos}:null}
  }
  return null

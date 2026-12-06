@@ -4,7 +4,7 @@
 // (BackSide), additive effects and this item itself.
 import {BackSide,Raycaster,Vector3,type Intersection,type Material,type Mesh,type Object3D,type Scene} from 'three'
 
-export interface WorldHit{point:[number,number,number];normalY:number;distance:number}
+export interface WorldHit{point:[number,number,number];normal:[number,number,number];normalY:number;distance:number}
 export interface WorldRay{
   /** First solid hit along the ray, at least `near` away. */
   cast(origin:Vector3,dir:Vector3,far:number,near?:number):WorldHit|null
@@ -41,10 +41,13 @@ export function createWorldRay(getScene:()=>Scene|null,isOwn:(o:Object3D)=>boole
     hits.length=0;ray.far=far;ray.near=near
     ray.intersectObjects(candidates(),false,hits)
     for(const h of hits){
-      let ny=1
-      if(h.face){n.copy(h.face.normal).transformDirection(h.object.matrixWorld);ny=n.y}
+      n.set(0,1,0)
+      if(h.face)n.copy(h.face.normal).transformDirection(h.object.matrixWorld)
+      // 裏から当たった面は表へ向け直す
+      if(n.dot(ray.ray.direction)>0&&!walkable)n.negate()
+      const ny=n.y
       if(walkable&&ny<.35)continue
-      return {point:[h.point.x,h.point.y,h.point.z] as [number,number,number],normalY:ny,distance:h.distance}
+      return {point:[h.point.x,h.point.y,h.point.z] as [number,number,number],normal:[n.x,n.y,n.z] as [number,number,number],normalY:ny,distance:h.distance}
     }
     return null
   }

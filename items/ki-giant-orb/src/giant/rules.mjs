@@ -57,29 +57,17 @@ export const WIND_S=.22,THROW_S=.16,LAUNCH_S=WIND_S+THROW_S*.5
 export const sizeOf=r=>clamp((r-STAGES[0].r0)/(MAX_R-STAGES[0].r0),0,1)
 /** 放った直後の速さ（m/s）。 */
 export const launchSpeed=r=>lerp(10,3,sizeOf(r))
-/** 連打 1 回で足される速さ（m/s）。 */
-export const pushKick=r=>lerp(4,2,sizeOf(r))
-/** 押しているときの最高速（m/s）。 */
-export const maxSpeed=r=>lerp(20,10,sizeOf(r))
+/** 押しこんでいる間の加速（m/s²）と最高速（m/s）。大きい玉ほど重い。 */
+export const pressAccel=r=>lerp(14,5,sizeOf(r))
+export const maxSpeed=r=>lerp(22,11,sizeOf(r))
 /** 押さずにいると、この速さまで落ちて漂う（m/s）。 */
 export const DRIFT=2.5
-/** 最後に押してからこれだけ速さを保ち、そのあと DECAY_TAU で漂いへ落ちる。 */
-export const PUSH_KEEP_S=.25,DECAY_TAU=.8
-/** 向きを変える速さ（rad/s）。大きい玉ほど曲がりにくい。 */
-export const turnRate=r=>lerp(3.6,2,sizeOf(r))
-/** 地面にめり込む間の速さ（m/s）：ずぶずぶと沈む。押すと早く沈む。 */
-export const sinkSpeed=r=>lerp(1,2.4,sizeOf(r))
+/** 押すのをやめてから漂いへ落ちる速さ（時定数 s）。 */
+export const DECAY_TAU=.8
+/** 押しこみの合図が途切れたら、この秒で押すのをやめたことにする（本人は PRESS_REFRESH_S ごとに送り直す）。 */
+export const PRESS_STALE_S=1.5
 /** 放ってからこれだけたったら、その場で爆発する（s）。 */
-export const MAX_FLIGHT_S=22
-/** 下へ向かうときの速さの上乗せ（真下で 1+FALL_BOOST 倍）。空から撃った玉が重く落ちていく。 */
-export const FALL_BOOST=.9
-/** 押さずに漂って届く時間＋めり込み、の 1.4 倍までは時間切れにしない（空から遠くへ撃ったとき）。 */
-export function flightLimit(origin,target,groundY,r){
- const path=Math.hypot(target[0]-origin[0],groundY+r-origin[1],target[2]-origin[2])
- return Math.max(MAX_FLIGHT_S,(path/DRIFT+r/sinkSpeed(r))*1.4)
-}
-/** 狙いの点の近さの下限（足元から、m）：近すぎて自分に落ちないように。 */
-export const MAX_TARGET_DIST=70
+export const MAX_FLIGHT_S=30
 /** 溜めの玉が指先から浮く高さ（下の端と指先の間）。半径 2 m までは 0、満タン（10 m）で 4 m。 */
 export const liftOf=r=>.5*Math.max(0,r-2)
 /** 爆発の半径（m）。 */
@@ -90,27 +78,63 @@ export const minTargetDist=r=>Math.max(4,boomRadius(r)+2)
 export const BOOM_S=6
 const STEP=1/120
 
+// --- 狙い（ゲームとしての強制） ---------------------------------------------
+/** 狙う距離の幅（足元から、m）：一番近い所（爆発の外）からこれだけ先まで。 */
+export const AIM_SPAN_M=16
+/** 見下ろす角度（度）→ 距離：これより下を見ていれば一番近く、AIM_FAR_DEG より上なら一番遠く。 */
+export const AIM_NEAR_DEG=-35,AIM_FAR_DEG=-3
 /**
- * 放った玉の動きの記録を作る（t0 = 指先を離れる時刻）。
- * @param {{origin:number[],target:number[],radius:number,groundY:number,t0:number}} o
+ * 狙いの地面の点。左右の向きは視線のまま、距離は視線の上下で [minTargetDist(r), +AIM_SPAN_M] に強制する
+ * （カメラの見ている所をそのまま使うと、三人称ではほとんど 70 m 先になった）。高さは groundY（あとで本物の地面に合わせる）。
  */
-export function createFlight({origin,target,radius,groundY,t0}){
- const pos=[...origin],d=dirTo(pos,target)
- return {t:t0,t0,pos,dir:d,speed:launchSpeed(radius),radius,groundY,target:[...target],limit:flightLimit(origin,target,groundY,radius),
-  lastPush:-Infinity,pushes:0,queue:[],sinking:false,sink:0,boomAt:null,boomPos:null,
- }
-}
-function dirTo(p,t,out=[0,0,0]){
- const x=t[0]-p[0],y=t[1]-p[1],z=t[2]-p[2],l=Math.hypot(x,y,z)||1
- out[0]=x/l;out[1]=y/l;out[2]=z/l
+export function aimTarget(dir,feet,groundY,r,out=[0,0,0]){
+ let hx=dir[0],hz=dir[2];const hl=Math.hypot(hx,hz)
+ if(hl<1e-4){hx=0;hz=-1}else{hx/=hl;hz/=hl}
+ const pitch=Math.asin(clamp(dir[1]/(Math.hypot(dir[0],dir[1],dir[2])||1),-1,1))*180/Math.PI
+ const u=clamp((pitch-AIM_NEAR_DEG)/(AIM_FAR_DEG-AIM_NEAR_DEG),0,1)
+ const d=minTargetDist(r)+AIM_SPAN_M*u
+ out[0]=feet[0]+hx*d;out[1]=groundY;out[2]=feet[2]+hz*d
  return out
 }
-const WANT=[0,0,0],GLIDE=[0,0,0]
-/** 押した（連打の 1 回）。t は押した時刻、target は押したときの狙い（地面の点）。
- * kick=false は「狙いだけ変える」（撃った人の視線を追う。速さは足さない）。 */
-export function pushFlight(f,t,target,kick=true){
+/**
+ * 玉がぶつかる所。origin から地面の点 ground（玉の下の端が触れる中心 = ground + r 上）へまっすぐ進む。
+ * cast(origin, dir, far) が途中の物（壁・建物・坂）を返したら、そこで触れる。
+ * 返す：{center（触れたときの玉の中心）, hit（触れた面の点＝爆発の位置）}
+ * @param {(o:number[],d:number[],far:number)=>({point:number[],normal:number[]}|null)} [cast]
+ */
+export function planImpact(origin,ground,r,cast){
+ const end=[ground[0],ground[1]+r,ground[2]]
+ const dx=end[0]-origin[0],dy=end[1]-origin[1],dz=end[2]-origin[2],len=Math.hypot(dx,dy,dz)
+ if(len<1e-4)return {center:end,hit:[...ground]}
+ const dir=[dx/len,dy/len,dz/len]
+ const h=cast?.(origin,dir,len+r)
+ if(h){
+  // 面の向きに対して、中心が r 離れる所で止まる（斜めに当たるほど手前）
+  const cos=Math.max(.25,-(dir[0]*h.normal[0]+dir[1]*h.normal[1]+dir[2]*h.normal[2]))
+  const hd=Math.hypot(h.point[0]-origin[0],h.point[1]-origin[1],h.point[2]-origin[2])
+  const s=Math.max(0,hd-r/cos)
+  if(s<len)return {center:[origin[0]+dir[0]*s,origin[1]+dir[1]*s,origin[2]+dir[2]*s],hit:[...h.point]}
+ }
+ return {center:end,hit:[...ground]}
+}
+
+// --- 飛ぶ・押しこむ -----------------------------------------------------------
+/**
+ * 放った玉の動きの記録を作る（t0 = 指先を離れる時刻）。target は触れたときの玉の中心、hit は爆発の位置。
+ * 玉は origin → target をまっすぐ進み、着いたら（＝ぶつかったら）すぐ爆発する。
+ * @param {{origin:number[],target:number[],hit?:number[],radius:number,groundY:number,t0:number}} o
+ */
+export function createFlight({origin,target,hit,radius,groundY,t0}){
+ const dx=target[0]-origin[0],dy=target[1]-origin[1],dz=target[2]-origin[2],len=Math.hypot(dx,dy,dz)||1e-6
+ return {t:t0,t0,origin:[...origin],pos:[...origin],dir:[dx/len,dy/len,dz/len],len,went:0,
+  speed:launchSpeed(radius),radius,groundY,target:[...target],hit:hit?[...hit]:[target[0],groundY,target[2]],
+  pressing:false,pressAt:-Infinity,queue:[],boomAt:null,boomPos:null,sink:0,
+ }
+}
+/** 押しこみの始め（on=true、押している間はくり返し届く）と終わり（on=false）。 */
+export function pressFlight(f,t,on){
  if(f.boomAt!=null)return false
- f.queue.push({t:Math.max(t,f.t),target:[...target],kick})
+ f.queue.push({t:Math.max(t,f.t),on:!!on})
  return true
 }
 /** 上書きの爆発（撃った本人が決めた位置）。 */
@@ -120,73 +144,25 @@ export function forceBoom(f,t,pos){
 }
 /** 時刻 t まで動かす（何度呼んでもよい、時間は前へだけ進む）。 */
 export function advanceFlight(f,t){
- if(f.boomAt!=null){return f}
+ if(f.boomAt!=null)return f
  if(!(t>f.t))return f
- const r=f.radius,vmax=maxSpeed(r),kick=pushKick(r),turn=turnRate(r)
+ const r=f.radius,vmax=maxSpeed(r),acc=pressAccel(r)
  while(f.t<t&&f.boomAt==null){
   const dt=Math.min(STEP,t-f.t)
-  // この刻みの中に来た「押す」
-  while(f.queue.length&&f.queue[0].t<=f.t+dt){
-   const p=f.queue.shift()
-   f.target=p.target
-   // 狙いの点の高さ＝その場所の地面（本物の地面を測った値）。沈み始めたら変えない
-   if(!f.sinking&&Number.isFinite(p.target[1]))f.groundY=p.target[1]
-   if(p.kick!==false){f.speed=Math.min(vmax,f.speed+(f.sinking?kick*.5:kick));f.lastPush=p.t;f.pushes++}
+  while(f.queue.length&&f.queue[0].t<=f.t+dt){const p=f.queue.shift();f.pressing=p.on;f.pressAt=p.t}
+  if(f.pressing&&f.t-f.pressAt>PRESS_STALE_S)f.pressing=false
+  if(f.t>=f.t0){
+   if(f.pressing)f.speed=Math.min(vmax,f.speed+acc*dt)
+   else if(f.speed>DRIFT)f.speed=DRIFT+(f.speed-DRIFT)*Math.exp(-dt/DECAY_TAU)
+   f.went=Math.min(f.len,f.went+f.speed*dt)
+   const k=f.went
+   f.pos[0]=f.origin[0]+f.dir[0]*k;f.pos[1]=f.origin[1]+f.dir[1]*k;f.pos[2]=f.origin[2]+f.dir[2]*k
   }
-  // 速さ：押してしばらくは保ち、そのあと漂いの速さへ
-  if(f.t-f.lastPush>PUSH_KEEP_S)f.speed=DRIFT+(f.speed-DRIFT)*Math.exp(-dt/DECAY_TAU)
-  // 向き：狙いの真上の「玉の下の端が地面に触れる高さ」へ、決まった速さで回る（大玉が足元で沈まないように）
-  if(!f.sinking){
-   GLIDE[0]=f.target[0];GLIDE[1]=f.groundY+r;GLIDE[2]=f.target[2]
-   const want=dirTo(f.pos,GLIDE,WANT)
-   const dot=clamp(f.dir[0]*want[0]+f.dir[1]*want[1]+f.dir[2]*want[2],-1,1),ang=Math.acos(dot)
-   if(ang>1e-5){
-    const k=Math.min(1,turn*dt/ang)
-    const x=f.dir[0]+(want[0]-f.dir[0])*k,y=f.dir[1]+(want[1]-f.dir[1])*k,z=f.dir[2]+(want[2]-f.dir[2])*k,l=Math.hypot(x,y,z)||1
-    f.dir[0]=x/l;f.dir[1]=y/l;f.dir[2]=z/l
-   }
-   // 狙いの真上に着いたら、めり込み始める。曲がりきれずに行き過ぎたとき（離れていく向き）も、
-   // 曲がれる半径の内なら、そこで沈む（狙いのまわりを回り続けないように）
-   const hx=f.target[0]-f.pos[0],hz=f.target[2]-f.pos[2],hd=Math.hypot(hx,hz)
-   const away=hx*f.dir[0]+hz*f.dir[2]<0
-   if(hd<=Math.max(.3,r*.1,f.speed*dt*1.5)||away&&hd<f.speed/turn*1.2)f.sinking=true
-  }
-  let v=f.speed*(1+FALL_BOOST*Math.max(0,-f.dir[1]))
-  if(f.sinking){
-   // ずぶずぶ沈む：まっすぐ下へ。押している間は速く沈む
-   const pushing=f.t-f.lastPush<PUSH_KEEP_S
-   v=sinkSpeed(r)*(pushing?2.2:1)
-   f.dir[0]=0;f.dir[1]=-1;f.dir[2]=0
-  }
-  f.pos[0]+=f.dir[0]*v*dt;f.pos[1]+=f.dir[1]*v*dt;f.pos[2]+=f.dir[2]*v*dt
-  if(!f.sinking&&f.pos[1]<f.groundY+r)f.pos[1]=f.groundY+r
   f.t+=dt
-  f.sink=clamp((f.groundY+r-f.pos[1])/r,0,1)
-  // 玉の中心が地面まで沈んだら爆発。時間切れはその場で。
-  if(f.pos[1]<=f.groundY){f.boomAt=f.t;f.boomPos=[f.pos[0],f.groundY,f.pos[2]]}
-  else if(f.t-f.t0>=f.limit){f.boomAt=f.t;f.boomPos=[...f.pos]}
+  // 下の端が地面に近づくほど白熱（見た目だけ）
+  f.sink=clamp(1-(f.pos[1]-r-f.groundY)/Math.max(1,r),0,1)*clamp(f.went/f.len*3-2,0,1)
+  if(f.went>=f.len-1e-6){f.boomAt=f.t;f.boomPos=[...f.hit]}
+  else if(f.t-f.t0>=MAX_FLIGHT_S){f.boomAt=f.t;f.boomPos=[...f.pos]}
  }
  return f
-}
-
-/**
- * 狙いの点（地面の上）。視線（目の位置 eye から向き dir）の先。
- * hit：視線がワールドの物に当たった点（測れたとき）。その点を狙い、高さはそこの地面とする。
- * hit がないとき：視線が地面の高さ groundY の面に当たる所、上を向いていたら一番遠く。
- * 足元 feet からの水平距離を [minTargetDist(r), MAX_TARGET_DIST] に収める。近すぎる・後ろのときは視線の水平の向きへ押し出す。
- */
-export function aimTarget(eye,dir,feet,groundY,r,out=[0,0,0],hit=null){
- let hx=dir[0],hz=dir[2];const hl=Math.hypot(hx,hz)
- if(hl<1e-4){hx=0;hz=-1}else{hx/=hl;hz/=hl}
- let px,pz,gy=groundY
- if(hit){px=hit[0];pz=hit[2];gy=hit[1]}
- else if(dir[1]<-.01){const k=(groundY-eye[1])/dir[1];px=eye[0]+dir[0]*k;pz=eye[2]+dir[2]*k}
- else{px=feet[0]+hx*MAX_TARGET_DIST;pz=feet[2]+hz*MAX_TARGET_DIST}
- let dx=px-feet[0],dz=pz-feet[2],d=Math.hypot(dx,dz)
- const lo=minTargetDist(r)
- // 真下・後ろを見ていたら、向きは視線の水平の向き
- if(d<lo&&(d<1e-4||dx*hx+dz*hz<=0||d<lo*.5)){dx=hx;dz=hz;d=1}
- const k=clamp(d,lo,MAX_TARGET_DIST)/d
- out[0]=feet[0]+dx*k;out[1]=gy;out[2]=feet[2]+dz*k
- return out
 }

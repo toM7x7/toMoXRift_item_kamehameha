@@ -1,5 +1,5 @@
 // 部屋の全員の「溜め」と「放った玉」の帳簿。時刻はこの端末の時計（他人の合図は届いた時刻）。
-import {BOOM_S,LAUNCH_S,MIN_HELD_S,advanceFlight,createFlight,forceBoom,pushFlight,radiusOf} from './rules.mjs'
+import {BOOM_S,LAUNCH_S,MIN_HELD_S,advanceFlight,createFlight,forceBoom,pressFlight,radiusOf} from './rules.mjs'
 
 /** 溜めの合図が途切れてから捨てるまで（s）。溜めている本人は 4 秒ごとに合図をくり返す。 */
 export const STALE_CHARGE_S=10
@@ -10,7 +10,7 @@ export const FIZZLE_S=.8
 
 /**
  * Act：1 人の今の技（溜め → 放つ → 押す → 爆発）。
- * {userId, startedAt, heardAt, releasedAt, held, cancelledAt, ball, pushes:number[], endAt}
+ * {userId, startedAt, heardAt, releasedAt, held, cancelledAt, ball, pressOn, pressAt（押しこみを始めた/やめた時刻）, endAt}
  */
 export function createGiantBook(){
  /** @type {Map<string,any>} */
@@ -26,38 +26,31 @@ export function createGiantBook(){
    const a=acts.get(userId)
    // 溜めの合図のくり返し：同じ溜めなら届いた時刻だけ更新
    if(a&&a.releasedAt==null&&a.cancelledAt==null){a.heardAt=now;return a}
-   const act={userId,startedAt:now-Math.max(0,ago),heardAt:now,releasedAt:null,held:0,cancelledAt:null,ball:null,pushes:[],endAt:Infinity,fizzleAt:null}
+   const act={userId,startedAt:now-Math.max(0,ago),heardAt:now,releasedAt:null,held:0,cancelledAt:null,ball:null,pressOn:false,pressAt:-Infinity,endAt:Infinity,fizzleAt:null}
    acts.set(userId,act);return act
   },
   /**
-   * 放つ。held は本人が溜めた秒（送られてくる）、origin は玉の中心、target は狙いの地面の点。
+   * 放つ。held は本人が溜めた秒（送られてくる）、origin は玉の中心、target はぶつかるときの玉の中心、hit は爆発の位置。
    * 溜めの合図を聞いていなかった人は、ここで溜めを作る。
    */
-  fire(userId,now,{held,origin,target,groundY}){
+  fire(userId,now,{held,origin,target,hit,groundY}){
    let a=acts.get(userId)
    if(!a||a.releasedAt!=null||a.cancelledAt!=null)a=api.start(userId,now,held)
    a.releasedAt=now;a.held=held
    const radius=radiusOf(held)
-   a.ball=createFlight({origin,target,radius,groundY,t0:now+LAUNCH_S})
+   a.ball=createFlight({origin,target,hit,radius,groundY,t0:now+LAUNCH_S})
    a.ball.userId=userId
    balls.push(a.ball)
    return a
   },
-  /** 押す（連打の 1 回）。その人の、まだ爆発していない玉に効く。 */
-  push(userId,now,target){
+  /** 押しこむ（on：押している間くり返し届く）／やめる（off）。その人の、まだ爆発していない玉に効く。 */
+  press(userId,now,on){
    const a=acts.get(userId),b=a?.ball
    if(!b||b.boomAt!=null)return false
    advanceFlight(b,now)
-   if(!pushFlight(b,now,target))return false
-   a.pushes.push(now);if(a.pushes.length>8)a.pushes.shift()
+   if(!pressFlight(b,now,on))return false
+   if(a.pressOn!==!!on){a.pressOn=!!on;a.pressAt=now}
    return true
-  },
-  /** 狙いだけ変える（撃った人の視線を追う）。速さも連打の数も変えない。 */
-  steer(userId,now,target){
-   const a=acts.get(userId),b=a?.ball
-   if(!b||b.boomAt!=null)return false
-   advanceFlight(b,now)
-   return pushFlight(b,now,target,false)
   },
   /** 撃った本人が決めた爆発の位置（他人の画面を寄せる）。 */
   boom(userId,now,pos){
@@ -81,6 +74,8 @@ export function createGiantBook(){
    */
   tick(now,isPresent){
    for(const b of balls)advanceFlight(b,now)
+   // 押しこみの合図が途切れた・玉が爆発した人は、押す構えを解く
+   for(const a of acts.values())if(a.pressOn&&(!a.ball||a.ball.boomAt!=null||!a.ball.pressing&&now-a.pressAt>.1)){a.pressOn=false;a.pressAt=now}
    balls=balls.filter(b=>b.boomAt==null||now-b.boomAt<BOOM_S)
    const gone=[]
    for(const [id,a] of acts){

@@ -11,7 +11,7 @@ import type {ActionClip,AuthoredPoseMetrics} from './pose-lib/authoring/types.d.
 import {sampleGiant} from './giant/sample.mjs'
 import clipJson from './pose/giant.v1.json'
 /** 帳簿の 1 人分の技（src/giant/book.mjs）。 */
-export interface GiantAct{userId:string;startedAt:number;releasedAt:number|null;held:number;cancelledAt:number|null;pushes:number[];ball:{boomAt:number|null}|null}
+export interface GiantAct{userId:string;startedAt:number;releasedAt:number|null;held:number;cancelledAt:number|null;pressOn:boolean;pressAt:number;ball:{boomAt:number|null}|null}
 
 // The giant-orb pose on the avatars (pose-lib vendored from lab/xrift-avatar-pose-control). For every firing PC/mobile
 // user whose skeleton can be found, src/giant/pose.mjs samples the keys and the full-body solver applies them at
