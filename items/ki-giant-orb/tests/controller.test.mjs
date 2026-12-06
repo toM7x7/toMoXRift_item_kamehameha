@@ -49,3 +49,23 @@ test('おかしな合図は捨てる',()=>{
  assert.equal(readEvent({senderId:'x',payload:{v:1,t:'push',target:[0,1e9,0]}}),null)
  assert.equal(readEvent({senderId:'x',payload:{v:2,t:'boom',pos:[0,0,0]}}),null)
 })
+test('持っている間は押さなくても視線の先を追う（aim を送り、速さと連打の数は変えない）',()=>{
+ let dir=[0,-.15,-1],t=0
+ const book=createGiantBook(),sent=[]
+ const c=createGiantController({book,now:()=>t,getLocalId:()=>'me',emit:p=>sent.push(p),
+  aim:()=>({eye:[0,1.6,3],dir,feet:[0,0,0],groundY:0}),ballCenter:h=>[0,2+h,0]})
+ c.setHeld(true)
+ const step=(dt,n=1)=>{for(let i=0;i<n;i++){t+=dt;book.tick(t,()=>true);c.tick()}}
+ c.press('grab');step(1/60,60);c.release();step(1/60,40)
+ const b=book.get('me').ball,v0=b.speed
+ step(1/60,30)
+ assert.equal(sent.filter(p=>p.t==='aim').length,0,'視線が動かなければ送らない')
+ dir=[.7,-.15,-.7];step(1/60,30)
+ const aims=sent.filter(p=>p.t==='aim')
+ assert.ok(aims.length>=1)
+ assert.ok(b.target[0]>3,'狙いが右へ移る')
+ assert.equal(b.pushes,0);assert.ok(b.speed<=v0+1e-9)
+ for(const p of aims)assert.ok(readEvent({senderId:'me',payload:p}))
+ // 0.2 秒に 1 回まで
+ assert.ok(aims.length<=Math.ceil(30/60/.2)+1)
+})

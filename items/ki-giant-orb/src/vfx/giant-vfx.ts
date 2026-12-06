@@ -31,6 +31,8 @@ export interface BallLook {
   seed: number
   /** 地面の高さ */
   groundY: number
+  /** 0..1。撃った本人の視線が玉を通るとき、玉を薄くして向こうを見せる */
+  clear?: number
 }
 
 export interface GiantVfx {
@@ -238,7 +240,7 @@ float domeFade(float age) {
 const SHELL_VARYINGS = /* glsl */ `
 varying vec3 vLocal, vNormal, vView, vCenter;
 varying vec4 vLook;
-varying float vSeed, vRadius, vHeight;
+varying float vSeed, vRadius, vHeight, vClear;
 `
 
 const shellVert = /* glsl */ `
@@ -246,7 +248,7 @@ uniform float uTime;
 uniform float uDome;
 attribute vec4 aHead;
 attribute vec4 aLook;
-attribute vec2 aExtra;
+attribute vec3 aExtra;
 ${SHELL_VARYINGS}
 ${DOME_TIME}
 void main() {
@@ -278,6 +280,7 @@ void main() {
   vHeight = (p.y - aExtra.y) / max(aHead.w, .0001);
   vLook = aLook;
   vSeed = aExtra.x;
+  vClear = aExtra.z;
   gl_Position = projectionMatrix * view;
 }
 `
@@ -332,6 +335,7 @@ void main() {
   float a = mix(.62, 1.22, heat) * (1. + .35 * pulse);
   a *= .88 + .12 * field;
   a += contact * .45;
+  a *= 1. - .72 * vClear;
   gl_FragColor = vec4(c * a, 1.);
 }
 `
@@ -393,6 +397,7 @@ void main() {
     c = mix(c, RIM, smoothstep(.5, 3., vLook.x) * .5);
   }
 
+  a *= 1. - .8 * vClear;
   if (a < .002) discard;
   gl_FragColor = vec4(c * a, 1.);
 }
@@ -404,7 +409,7 @@ uniform float uTime;
 attribute float aPart;
 attribute vec4 aHead;
 attribute vec4 aLook;
-attribute vec2 aExtra;
+attribute vec3 aExtra;
 varying vec2 vUv;
 varying vec4 vLook;
 varying float vPart, vSeed, vParam, vGate;
@@ -427,7 +432,7 @@ void main() {
 
   if (aPart < .5) {
     world = billboard(center, position.xy, radius * 1.8);
-    vGate = outside;
+    vGate = outside * (1. - .75 * aExtra.z);
   } else if (aPart < 1.5) {
     float height = (aExtra.y - aHead.y) / max(aHead.w, .0001);
     float intersection = sqrt(max(0., 1. - height * height));
@@ -458,7 +463,7 @@ void main() {
     float width = radius * (.009 + .007 * h1(id + seed + 17.));
     world = center + direction * along * radius + side * position.y * width;
     vParam = phase;
-    vGate = outside * aLook.z;
+    vGate = outside * aLook.z * (1. - .75 * aExtra.z);
   }
 
   if (vGate <= .0001) {
@@ -892,7 +897,7 @@ export function createGiantVfx(): GiantVfx {
 
   const ballHead = attribute(ballGeometry, 'aHead', 4, MAX_BALLS)
   const ballLook = attribute(ballGeometry, 'aLook', 4, MAX_BALLS)
-  const ballExtra = attribute(ballGeometry, 'aExtra', 2, MAX_BALLS)
+  const ballExtra = attribute(ballGeometry, 'aExtra', 3, MAX_BALLS)
   const ballAttributes = [ballHead, ballLook, ballExtra]
 
   // 球と補助描画は同じインスタンス属性を共有する。
@@ -910,7 +915,7 @@ export function createGiantVfx(): GiantVfx {
 
   const domeHead = attribute(domeGeometry, 'aHead', 4, MAX_BOOMS)
   const domeLook = attribute(domeGeometry, 'aLook', 4, MAX_BOOMS)
-  const domeExtra = attribute(domeGeometry, 'aExtra', 2, MAX_BOOMS)
+  const domeExtra = attribute(domeGeometry, 'aExtra', 3, MAX_BOOMS)
   const domeAttributes = [domeHead, domeLook, domeExtra]
 
   const boomHead = attribute(boomFxGeometry, 'aHead', 4, MAX_BOOMS)
@@ -999,7 +1004,7 @@ export function createGiantVfx(): GiantVfx {
         clamp01(look.intake),
         clamp01(look.sink),
       )
-      ballExtra.setXY(index, look.seed, look.groundY)
+      ballExtra.setXYZ(index, look.seed, look.groundY, clamp01(look.clear ?? 0))
     },
 
     burst(
@@ -1049,7 +1054,7 @@ export function createGiantVfx(): GiantVfx {
         const domeIndex = domeCount++
         domeHead.setXYZW(domeIndex, pos.x, pos.y, pos.z, radius)
         domeLook.setXYZW(domeIndex, age, seed, 0, 0)
-        domeExtra.setXY(domeIndex, seed, pos.y)
+        domeExtra.setXYZ(domeIndex, seed, pos.y, 0)
       }
     },
 

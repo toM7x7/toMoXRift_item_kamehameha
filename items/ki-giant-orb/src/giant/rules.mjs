@@ -66,7 +66,7 @@ export const DRIFT=2.5
 /** 最後に押してからこれだけ速さを保ち、そのあと DECAY_TAU で漂いへ落ちる。 */
 export const PUSH_KEEP_S=.25,DECAY_TAU=.8
 /** 向きを変える速さ（rad/s）。大きい玉ほど曲がりにくい。 */
-export const turnRate=r=>lerp(3.2,1.3,sizeOf(r))
+export const turnRate=r=>lerp(3.6,2,sizeOf(r))
 /** 地面にめり込む間の速さ（m/s）：ずぶずぶと沈む。押すと早く沈む。 */
 export const sinkSpeed=r=>lerp(1,2.4,sizeOf(r))
 /** 放ってからこれだけたったら、その場で爆発する（s）。 */
@@ -106,10 +106,11 @@ function dirTo(p,t,out=[0,0,0]){
  return out
 }
 const WANT=[0,0,0],GLIDE=[0,0,0]
-/** 押した（連打の 1 回）。t は押した時刻、target は押したときの狙い（地面の点）。 */
-export function pushFlight(f,t,target){
+/** 押した（連打の 1 回）。t は押した時刻、target は押したときの狙い（地面の点）。
+ * kick=false は「狙いだけ変える」（撃った人の視線を追う。速さは足さない）。 */
+export function pushFlight(f,t,target,kick=true){
  if(f.boomAt!=null)return false
- f.queue.push({t:Math.max(t,f.t),target:[...target]})
+ f.queue.push({t:Math.max(t,f.t),target:[...target],kick})
  return true
 }
 /** 上書きの爆発（撃った本人が決めた位置）。 */
@@ -130,8 +131,7 @@ export function advanceFlight(f,t){
    f.target=p.target
    // 狙いの点の高さ＝その場所の地面（本物の地面を測った値）。沈み始めたら変えない
    if(!f.sinking&&Number.isFinite(p.target[1]))f.groundY=p.target[1]
-   f.speed=Math.min(vmax,f.speed+(f.sinking?kick*.5:kick))
-   f.lastPush=p.t;f.pushes++
+   if(p.kick!==false){f.speed=Math.min(vmax,f.speed+(f.sinking?kick*.5:kick));f.lastPush=p.t;f.pushes++}
   }
   // 速さ：押してしばらくは保ち、そのあと漂いの速さへ
   if(f.t-f.lastPush>PUSH_KEEP_S)f.speed=DRIFT+(f.speed-DRIFT)*Math.exp(-dt/DECAY_TAU)

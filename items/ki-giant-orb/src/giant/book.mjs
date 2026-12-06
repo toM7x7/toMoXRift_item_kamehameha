@@ -52,6 +52,13 @@ export function createGiantBook(){
    a.pushes.push(now);if(a.pushes.length>8)a.pushes.shift()
    return true
   },
+  /** 狙いだけ変える（撃った人の視線を追う）。速さも連打の数も変えない。 */
+  steer(userId,now,target){
+   const a=acts.get(userId),b=a?.ball
+   if(!b||b.boomAt!=null)return false
+   advanceFlight(b,now)
+   return pushFlight(b,now,target,false)
+  },
   /** 撃った本人が決めた爆発の位置（他人の画面を寄せる）。 */
   boom(userId,now,pos){
    const a=acts.get(userId),b=a?.ball??[...balls].reverse().find(x=>x.userId===userId&&(x.boomAt==null||now-x.boomAt<1))

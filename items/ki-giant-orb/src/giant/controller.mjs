@@ -1,9 +1,9 @@
 // 自分の操作：入力 → 決まり → 帳簿＋合図 1 つ。React も three も使わない（tests/controller.test.mjs）。
 //   何もしていない：押す → 溜め始め
 //   溜めている：離す → 放つ（短すぎたら不発）
-//   玉が飛んでいる：押す → 連打の 1 押し（狙いは押した瞬間の視線の先）
+//   玉が飛んでいる：押す → 連打の 1 押し（狙いは押した瞬間の視線の先）。押さなくても、持っている間は視線の先を追う
 import {MIN_HELD_S,aimTarget,radiusOf} from './rules.mjs'
-import {makeBoom,makeCancel,makeCharge,makeFire,makePush} from './channel.mjs'
+import {makeAim,makeBoom,makeCancel,makeCharge,makeFire,makePush} from './channel.mjs'
 
 /** 溜めの合図をくり返す間隔（s）：途中で入った人と、合図を落とした人のため。 */
 export const CHARGE_REFRESH_S=4
@@ -11,6 +11,8 @@ export const CHARGE_REFRESH_S=4
 export const MIN_PUSH_GAP_S=.08
 /** 爆発してから次を溜められるまで（s）。 */
 export const COOLDOWN_S=.6
+/** 飛んでいる間、視線の先を測り直す間隔（s）と、狙いを送り直す動きの下限（m）。押さなくても玉は視線の先へ向かう。 */
+export const STEER_GAP_S=.2,STEER_MIN_M=1.2
 /** おまかせ：この秒だけ溜めて放ち、PUSHES 回押す。 */
 export const AUTO_HOLD_S=3.4,AUTO_PUSHES=10,AUTO_PUSH_GAP_S=.17
 
@@ -28,7 +30,7 @@ export const AUTO_HOLD_S=3.4,AUTO_PUSHES=10,AUTO_PUSH_GAP_S=.17
  */
 export function createGiantController({book,now,getLocalId,emit,aim,ballCenter,isEnabled=()=>true}){
  let held=false,pressed=false,lastRefresh=-Infinity,lastPush=-Infinity,cooldownUntil=-Infinity
- let auto=null,last=null
+ let auto=null,last=null,lastSteer=-Infinity,steerTo=null
  const boomSent=new WeakSet()
  const ready=()=>!!getLocalId()&&isEnabled()
  const target=r=>{
@@ -54,6 +56,7 @@ export function createGiantController({book,now,getLocalId,emit,aim,ballCenter,i
   const r=radiusOf(h),aimed=target(r),origin=ballCenter(h)
   if(!aimed||!origin){book.cancel(id,t);emit(makeCancel());last={kind:'cancel',why:'no-aim'};return null}
   const payload=makeFire({held:h,origin,target:aimed.t,groundY:aimed.groundY})
+  steerTo=payload.target;lastSteer=t
   book.fire(id,t,{held:payload.held,origin:payload.origin,target:payload.target,groundY:payload.g})
   emit(payload);last={kind:'fire',held:h,radius:r}
   return payload
@@ -64,7 +67,20 @@ export function createGiantController({book,now,getLocalId,emit,aim,ballCenter,i
   const aimed=target(b.radius);if(!aimed)return null
   const payload=makePush(aimed.t)
   if(!book.push(id,t,payload.target))return null
-  lastPush=t;emit(payload);last={kind:'push',n:b.pushes}
+  lastPush=t;lastSteer=t;steerTo=payload.target;emit(payload);last={kind:'push',n:b.pushes}
+  return payload
+ }
+ /** 持っている間：視線の先が動いたら、狙いだけ送り直す（連打なしでも狙える）。 */
+ function steer(t){
+  const id=getLocalId(),a=book.get(id),b=a?.ball
+  if(!b||b.boomAt!=null||b.sinking||t<b.t0||t-lastSteer<STEER_GAP_S)return null
+  lastSteer=t
+  const aimed=target(b.radius);if(!aimed)return null
+  const prev=steerTo??b.target
+  if(Math.hypot(aimed.t[0]-prev[0],aimed.t[1]-prev[1],aimed.t[2]-prev[2])<STEER_MIN_M)return null
+  const payload=makeAim(aimed.t)
+  if(!book.steer(id,t,payload.target))return null
+  steerTo=payload.target;emit(payload)
   return payload
  }
 
@@ -112,6 +128,7 @@ export function createGiantController({book,now,getLocalId,emit,aim,ballCenter,i
      else auto=null
     }
    }
+   if(held&&!auto)steer(t)
    // 自分の玉が爆発した：その位置を 1 回だけ送る（他の人の画面を寄せる）
    const b=a?.ball
    if(b&&b.boomAt!=null&&!boomSent.has(b)){boomSent.add(b);emit(makeBoom(b.boomPos));cooldownUntil=b.boomAt+COOLDOWN_S;last={kind:'boom',pos:b.boomPos}}

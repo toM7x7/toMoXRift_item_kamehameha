@@ -1,7 +1,7 @@
 import {Suspense,createContext,useCallback,useContext,useEffect,useMemo,useRef,useState,useSyncExternalStore,type ReactNode} from 'react'
 import {useFrame,useThree} from '@react-three/fiber'
 import {Grabbable,GrabbableContext,InstanceEventContext,Interactable,ViewpointContext,createDefaultGrabbableImplementation,useItem,usePlacementState,useUsers,type GrabUseEvent,type GrabbableContextValue,type InstanceEventContextValue,type PlayerMovement,type ViewpointContextValue} from '@xrift/world-components'
-import {AdditiveBlending,Color,Group,MeshBasicMaterial,SphereGeometry,Vector3,type Camera,type Object3D,type Scene} from 'three'
+import {AdditiveBlending,Color,Group,MathUtils,MeshBasicMaterial,SphereGeometry,Vector3,type Camera,type Object3D,type Scene} from 'three'
 import {avatarPoint,validVec,vrHandsWorld} from './orb/anchors.mjs'
 import {createOrbClock} from './orb/clock.mjs'
 import {HOLD_REFRESH_S,createHolderBook} from './orb/holder.mjs'
@@ -57,7 +57,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const ids=useMemo(()=>({grab:grabIdFor(placementId),channel:channelFor(placementId),auto:interactIdFor(placementId,'auto')}),[placementId])
  const clock=useMemo(()=>createOrbClock(),[])
  const book=useMemo(()=>createGiantBook(),[])
- const rate=useMemo(()=>createRateGate(),[])
+ const rate=useMemo(()=>createRateGate(),[]),steerRate=useMemo(()=>createRateGate(150),[])
  const holders=useMemo(createHolderBook,[])
  const rest=useMemo<RestLink>(()=>({now:clock.now,hidden:false,bodyHeld:false}),[clock])
  const localId=users.localUser?.id??null
@@ -123,10 +123,11 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   if(!a)return null
   readCamera()
   const d=import.meta.env.DEV&&aimOverride.current?aimOverride.current:s.camDir
-  // 狙いは視線の向き。線は（三人称でカメラが下がっても向きがずれないよう）頭から引く。VR・一人称はカメラが頭
-  const thirdPerson=!a.isInVR&&s.cam.distanceTo(s.tmp.set(a.feet.x,a.feet.y+a.eyeHeight,a.feet.z))>.6
-  const eye=thirdPerson?s.tmp:s.cam
-  const hit=worldRay.cast(eye,d,MAX_AIM_M)
+  // 狙い＝画面のまん中に見えている所。線はカメラから引く（三人称で頭から引くと、遠くほど手前にずれた）。
+  // 三人称はカメラと自分の間の物（自分の頭の横の壁など）を拾わないよう、頭を越えた所から測る
+  const camToHead=s.cam.distanceTo(s.tmp.set(a.feet.x,a.feet.y+a.eyeHeight,a.feet.z))
+  const eye=s.cam
+  const hit=worldRay.cast(eye,d,MAX_AIM_M+camToHead,!a.isInVR&&camToHead>.6?camToHead+1:.4)
   // 壁に当たったら、壁の手前の足もとを狙う
   const wall=!!hit&&hit.normalY<.35
   let hp:number[]|null=hit?[...hit.point]:null
@@ -191,6 +192,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     case 'cancel':book.cancel(e.senderId,now);break
     case 'fire':holders.charge(e.senderId);book.fire(e.senderId,now,{held:e.held,origin:e.origin,target:e.target,groundY:e.groundY});break
     case 'push':if(rate.allow(e.senderId,performance.now()))book.push(e.senderId,now,e.target);break
+    case 'aim':if(steerRate.allow(e.senderId,performance.now()))book.steer(e.senderId,now,e.target);break
     case 'boom':book.boom(e.senderId,now,e.pos);break
    }
   })
@@ -234,6 +236,13 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const pushPower=(pushes:number[],now:number)=>{let n=0;for(const t of pushes)if(now-t<1&&now>=t)n++;return Math.min(1,n/8)}
  const heardOf=(o:object)=>{let h=s.heard.get(o);if(!h){h={stage:1,beat:-1,thrown:false,push:-Infinity,sink:false,boom:false,fizzle:false};s.heard.set(o,h)}return h}
 
+ /** 撃った本人の視線が自分の玉を通るとき 1（玉を薄くして、向こうの狙う先を見せる）。 */
+ const seeThrough=(c:Vector3,r:number)=>{
+  s.hit.copy(c).sub(s.cam);const dist=s.hit.length()
+  if(dist<=r*1.02)return .6
+  const ang=Math.acos(Math.min(1,s.hit.dot(s.camDir)/dist)),angR=Math.asin(Math.min(1,r/dist))
+  return 1-MathUtils.smoothstep(ang,angR*.75,angR*1.05)
+ }
  /** 溜めている人の玉（と弾け・足元のオーラ）。 */
  const drawCharge=(vfx:GiantVfx,a:PoseActor,act:Act,now:number)=>{
   const held=now-act.startedAt,r=radiusOf(held),beat=beatOf(held)
@@ -314,7 +323,8 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     const power=pushPower(pushes,now)
     let sq=0;for(const t of pushes)sq=Math.max(sq,squashEnv(now-t-WAVE_TRAVEL_S))
     L.heat=Math.min(3,3*Math.min(1,.35+b.radius/10)+.6*power);L.sink=b.sink;L.pulse=Math.min(1,.7*sq+.35*power)
-    s.center.fromArray(b.pos);vfx.ball(s.center,b.radius*(1-PUSH_SQUASH*sq),L)
+    s.center.fromArray(b.pos);L.clear=b.userId===st.localId?seeThrough(s.center,b.radius):0
+    vfx.ball(s.center,b.radius*(1-PUSH_SQUASH*sq),L);L.clear=0
     audio?.roll(String(b.t0)+(b.userId??''),s.center,sizeOf(b.radius),b.speed,b.sink)
     if(b.sinking&&!h.sink){h.sink=true;s.hit.set(b.pos[0],b.groundY,b.pos[2]);audio?.play('sinkStart',s.hit,{size:sizeOf(b.radius)})}
    }else if(now-b.boomAt<BOOM_S){

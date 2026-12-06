@@ -20,6 +20,8 @@ export const makeCharge=ago=>({v:1,t:'charge',ago:round(Math.max(0,Math.min(600,
 export const makeCancel=()=>({v:1,t:'cancel'})
 export const makeFire=({held,origin,target,groundY})=>({v:1,t:'fire',held:round(held,3),origin:vec(origin),target:vec(target),g:round(groundY)})
 export const makePush=target=>({v:1,t:'push',target:vec(target)})
+/** 狙いだけ変えた（視線を追う。0.2 秒に 1 回まで）。 */
+export const makeAim=target=>({v:1,t:'aim',target:vec(target)})
 export const makeBoom=pos=>({v:1,t:'boom',pos:vec(pos)})
 
 /**
@@ -42,6 +44,7 @@ export function readEvent(event){
    return {senderId,t:'fire',held:p.held,origin,target,groundY:p.g}
   }
   case 'push':{const target=readVec(p.target);return target?{senderId,t:'push',target}:null}
+  case 'aim':{const target=readVec(p.target);return target?{senderId,t:'aim',target}:null}
   case 'boom':{const pos=readVec(p.pos);return pos?{senderId,t:'boom',pos}:null}
  }
  return null
