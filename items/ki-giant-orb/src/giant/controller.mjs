@@ -38,7 +38,7 @@ export function createGiantController({book,now,getLocalId,emit,aim,ballCenter,i
   const g=aimTarget(a.dir,a.feet,a.groundY,r)
   const gy=a.ground?.(g[0],g[2]);if(gy!=null&&Number.isFinite(gy))g[1]=gy
   const p=planImpact(origin,g,r,a.cast)
-  return {target:p.center,hit:p.hit,groundY:g[1]}
+  return {target:p.end,k:p.k,e:p.e,hit:p.hit,groundY:g[1]}
  }
 
  function start(t){
@@ -54,8 +54,8 @@ export function createGiantController({book,now,getLocalId,emit,aim,ballCenter,i
   if(h<MIN_HELD_S){book.cancel(id,t);emit(makeCancel());last={kind:'fizzle',held:h};return null}
   const r=radiusOf(h),origin=ballCenter(h),aimed=origin?plan(r,origin):null
   if(!aimed||!origin){book.cancel(id,t);emit(makeCancel());last={kind:'cancel',why:'no-aim'};return null}
-  const payload=makeFire({held:h,origin,target:aimed.target,hit:aimed.hit,groundY:aimed.groundY})
-  book.fire(id,t,{held:payload.held,origin:payload.origin,target:payload.target,hit:payload.hit,groundY:payload.g})
+  const payload=makeFire({held:h,origin,target:aimed.target,k:aimed.k,e:aimed.e,hit:aimed.hit,groundY:aimed.groundY})
+  book.fire(id,t,{held:payload.held,origin:payload.origin,target:payload.target,k:payload.k,e:payload.e,hit:payload.hit,groundY:payload.g})
   emit(payload);last={kind:'fire',held:h,radius:r}
   return payload
  }

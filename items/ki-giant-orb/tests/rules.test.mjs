@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {AIM_SPAN_M,FULL_S,MAX_R,MIN_HELD_S,PRESS_STALE_S,STAGES,advanceFlight,aimTarget,boomRadius,createFlight,heatOf,minTargetDist,planImpact,pressFlight,radiusOf,stageOf} from '../src/giant/rules.mjs'
+import {AIM_SPAN_M,BOLT_SPEED,DRIFT,FULL_S,aimSpan,boltOf,cruiseSpeed,launchSpeed,maxSpeed,MAX_R,MIN_HELD_S,PRESS_STALE_S,STAGES,advanceFlight,aimTarget,boomRadius,createFlight,heatOf,minTargetDist,planImpact,pressFlight,radiusOf,stageOf} from '../src/giant/rules.mjs'
 
 test('溜め：半径は段の境目で途切れず、満タンで直径 20 m',()=>{
  let prev=0
@@ -18,23 +18,22 @@ function fly(held,{press=false,dir=[0,-.12,-1],cast=null}={}){
  const origin=[0,2+r*.92,0]
  const g=aimTarget(dir,feet,0,r)
  const p=planImpact(origin,g,r,cast)
- const f=createFlight({origin,target:p.center,hit:p.hit,radius:r,groundY:0,t0:0})
+ const f=createFlight({origin,target:p.end,k:p.k,e:p.e,hit:p.hit,radius:r,groundY:0,t0:0})
  let t=0,minY=Infinity,maxOff=0
  while(f.boomAt==null&&t<40){
   t+=1/60
   if(press&&Math.round(t*60)%30===0)pressFlight(f,t,true)
   advanceFlight(f,t);minY=Math.min(minY,f.pos[1]-r)
-  // まっすぐ：出発点と行き先を結ぶ線からはずれない
-  const ax=p.center[0]-origin[0],ay=p.center[1]-origin[1],az=p.center[2]-origin[2],L=Math.hypot(ax,ay,az)
-  const bx=f.pos[0]-origin[0],by=f.pos[1]-origin[1],bz=f.pos[2]-origin[2]
-  const cx=ay*bz-az*by,cy=az*bx-ax*bz,cz=ax*by-ay*bx
-  maxOff=Math.max(maxOff,Math.hypot(cx,cy,cz)/L)
+  // 水平はまっすぐ：上から見て、出発点と行き先を結ぶ線からはずれない
+  const ax=p.end[0]-origin[0],az=p.end[2]-origin[2],L=Math.hypot(ax,az)||1
+  const bx=f.pos[0]-origin[0],bz=f.pos[2]-origin[2]
+  maxOff=Math.max(maxOff,Math.abs(ax*bz-az*bx)/L)
  }
  return {f,g,p,r,minY,maxOff}
 }
 
 for(const held of [.5,2,FULL_S+.5]){
- test(`玉は行き先へまっすぐ進み、地面に触れた瞬間に爆発する（溜め ${held} 秒）`,()=>{
+ test(`玉は行き先へ（水平はまっすぐ）進み、地面に触れた瞬間に爆発する（溜め ${held} 秒）`,()=>{
   const {f,g,r,minY,maxOff}=fly(held)
   assert.ok(f.boomAt!=null,'爆発する')
   assert.ok(maxOff<1e-6,`まっすぐ（ずれ ${maxOff}）`)
@@ -42,7 +41,7 @@ for(const held of [.5,2,FULL_S+.5]){
   assert.ok(minY>=-1e-6,'地面に潜らない')
   const d=Math.hypot(f.boomPos[0],f.boomPos[2])
   assert.ok(d>=minTargetDist(r)-1e-6,`撃った人の爆発の外（${d}）`)
-  assert.ok(d<=minTargetDist(r)+AIM_SPAN_M+1e-6,`遠すぎない（${d}）`)
+  assert.ok(d<=minTargetDist(r)+aimSpan(r)+1e-6,`遠すぎない（${d}）`)
  })
 }
 test('押しこむと早く着く。行き先は変わらない',()=>{
@@ -79,8 +78,45 @@ test('途中に壁があれば、壁に触れた所で即爆発する',()=>{
 test('空から撃つ：行き先の地面（30 m 下）までまっすぐ落ちて爆発する',()=>{
  const r=radiusOf(FULL_S),origin=[0,30+15,0],g=aimTarget([0,-.5,-1],[0,30,0],30,r);g[1]=0
  const p=planImpact(origin,g,r,null)
- const f=createFlight({origin,target:p.center,hit:p.hit,radius:r,groundY:0,t0:0})
+ const f=createFlight({origin,target:p.end,k:p.k,e:p.e,hit:p.hit,radius:r,groundY:0,t0:0})
  let t=0;while(f.boomAt==null&&t<60){t+=1/60;advanceFlight(f,t)}
  assert.ok(f.boomAt!=null&&f.boomAt<30,`時間内（${f.boomAt}）`)
  assert.equal(f.boomPos[1],0)
+})
+test('崖の下を狙う：弧は高いまま進んで縁を越え、下の段で爆発する',()=>{
+ // 手前（z > -18）は高さ 0、前は 8 m 下
+ const floor=(z)=>z>-18?0:-8
+ const cast=(o,d,far)=>{
+  for(let s=0;s<=far;s+=.05){const x=o[0]+d[0]*s,y=o[1]+d[1]*s,z=o[2]+d[2]*s;if(y<=floor(z))return {point:[x,floor(z),z],normal:[0,1,0]}}
+  return null
+ }
+ let n=0
+ for(const held of [2,3.3,FULL_S+.5]){
+  const r=radiusOf(held),origin=[0,2+r*.92,0],g=aimTarget([0,-.08,-1],[0,0,0],0,r);g[1]=-8
+  if(g[2]>-18-r)continue
+  n++
+  const p=planImpact(origin,g,r,cast)
+  assert.equal(p.k,1,`溜め ${held} 秒：縁にひっかからない（k=${p.k}, hit=${p.hit}）`)
+  assert.equal(p.hit[1],-8)
+ }
+ assert.ok(n>=2)
+})
+
+test('大きさで性格が変わる：段 1 は速い気弾、段 3 は重い大玉、段 2 はその間',()=>{
+ const small=radiusOf(1),mid=radiusOf(2),big=radiusOf(FULL_S)
+ assert.equal(boltOf(small),1);assert.equal(boltOf(big),0)
+ assert.ok(boltOf(mid)>0&&boltOf(mid)<1)
+ assert.equal(launchSpeed(small),BOLT_SPEED);assert.equal(cruiseSpeed(small),BOLT_SPEED)
+ assert.equal(cruiseSpeed(big),DRIFT)
+ assert.ok(launchSpeed(small)>launchSpeed(mid)&&launchSpeed(mid)>launchSpeed(big))
+ assert.ok(maxSpeed(small)>maxSpeed(big))
+ assert.equal(aimSpan(big),AIM_SPAN_M);assert.ok(aimSpan(small)>AIM_SPAN_M)
+})
+test('気弾は押さなくても速さを保ち、まっすぐの線で 1 秒ほどで着く',()=>{
+ const {f,p}=fly(.8)
+ assert.equal(p.e,1,'まっすぐの線')
+ assert.ok(f.boomAt<1.2,`早い（${f.boomAt}）`)
+ assert.ok(Math.abs(f.speed-BOLT_SPEED)<1e-9)
+ const big=fly(FULL_S+.5)
+ assert.ok(big.f.boomAt>5,`大玉は遅い（${big.f.boomAt}）`)
 })

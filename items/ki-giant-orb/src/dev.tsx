@@ -7,9 +7,9 @@
 import {StrictMode,Suspense,useEffect,useMemo,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Canvas,useFrame,useThree} from '@react-three/fiber'
-import {CuboidCollider,RigidBody} from '@react-three/rapier'
+import {CuboidCollider,Physics,RigidBody} from '@react-three/rapier'
 import {DevEnvironment,Item as SDKItem,ItemProvider,XRiftProvider,type InstanceEventContextValue,type PlayerMovement,type UsersContextValue,type ViewpointContextValue,type VRTrackingData} from '@xrift/world-components'
-import {Group,Vector3} from 'three'
+import {Group,ShaderMaterial,Vector3} from 'three'
 import {Item} from './Item'
 import {channelFor,grabIdFor} from './giant/channel.mjs'
 import {createMannequin} from './dev/mannequin'
@@ -21,6 +21,8 @@ import './style.css'
 const params=new URLSearchParams(location.search)
 const VRM=params.get('vrm'),VRM2=params.get('vrm2')
 const LAB=params.has('lab'),FP=params.has('fp'),CAM=parseCam(params.get('cam'))
+// ?terrace=collider|shader：前（z < -18）が 8 m 下の段。collider＝物理の当たりだけ（見た目なし）、shader＝自前シェーダーの面だけ（当たりなし）
+const TERRACE=params.get('terrace')
 const PLACEMENT='ki-giant-one',SDK_ITEM_ID='00000000-0000-4000-8000-0000000000ca'
 const ITEM_POS:[number,number,number]=[1.2,0,-1.2]
 
@@ -56,6 +58,22 @@ function LabAvatars(){
 }
 
 type Pin={position:Vector3;target:Vector3;active:boolean}
+/** 段差の検証用：手前（z > -18）は高さ 0 の床、前は 8 m 下の床。 */
+function Terrace({kind}:{kind:string}){
+ const shader=useMemo(()=>new ShaderMaterial({
+  vertexShader:'varying vec3 vW;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}',
+  fragmentShader:'varying vec3 vW;void main(){vec2 g=abs(fract(vW.xz/2.)-.5);float l=step(.47,max(g.x,g.y));gl_FragColor=vec4(mix(vec3(.16,.2,.14),vec3(.3,.38,.26),l),1.);}',
+ }),[])
+ return <>
+  <RigidBody type="fixed" colliders={false}>
+   <mesh position={[0,-.1,1]}><boxGeometry args={[80,.2,38]}/><meshStandardMaterial color="#2a3240" roughness={.85}/></mesh>
+   <CuboidCollider args={[40,.1,19]} position={[0,-.1,1]}/>
+   {kind!=='shader'&&<CuboidCollider args={[40,.1,31]} position={[0,-8.1,-49]}/>}
+  </RigidBody>
+  {kind!=='collider'&&<mesh position={[0,-8,-49]} rotation={[-Math.PI/2,0,0]} material={shader}><planeGeometry args={[80,62]}/></mesh>}
+  <gridHelper args={[80,40,'#3b4a63','#323d50']} position={[0,.002,1]} scale={[1,1,38/80]}/>
+ </>
+}
 /** First person: the camera sits in the local user's eyes, looking along yaw/pitch. */
 function FirstPersonCam(){
  const camera=useThree(s=>s.camera)
@@ -99,9 +117,11 @@ function LabApp(){
  return <main className="stage">
   <XRiftProvider baseUrl="/" usersImplementation={users} instanceEventImplementation={bus.impl} grabbableImplementation={grab.contextValue} viewpointImplementation={viewpoint}>
    <Canvas camera={{position:[2.1,1.9,2.6],fov:50,near:.05,far:400}} dpr={[1,2]}>
-    <Scenery/>
+    <Scenery floor={!TERRACE}/>
     <LabAvatars/>
-    <Suspense fallback={null}><ItemProvider id={PLACEMENT} placedBy={null}><Item position={ITEM_POS}/></ItemProvider></Suspense>
+    {TERRACE
+     ?<Suspense fallback={null}><Physics><Terrace kind={TERRACE}/><ItemProvider id={PLACEMENT} placedBy={null}><Item position={ITEM_POS}/></ItemProvider></Physics></Suspense>
+     :<Suspense fallback={null}><ItemProvider id={PLACEMENT} placedBy={null}><Item position={ITEM_POS}/></ItemProvider></Suspense>}
     <LabHeldDriver grab={grab} movementOf={movementOf}/>
     {FP?<FirstPersonCam/>:<CameraPin pin={pin}/>}
     <Readback bus={bus} grab={grab} pin={pin}/>

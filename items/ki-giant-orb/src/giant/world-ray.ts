@@ -12,10 +12,11 @@ export interface WorldRay{
   groundAt(x:number,z:number,fromY:number,depth?:number):number|null
 }
 
-const CACHE_S=1
+const CACHE_S=1,MAX_INSTANCES=64
 const skipMaterial=(m:Material|Material[])=>{
   const list=Array.isArray(m)?m:[m]
-  return list.every(x=>!x||!x.visible||x.side===BackSide||(x as {isShaderMaterial?:boolean}).isShaderMaterial===true||x.depthWrite===false&&x.transparent)
+  // 空（裏面）と、光るだけの効果（奥行きを書かない透明）は地面でない。自前のシェーダーで描いた地面は数える
+  return list.every(x=>!x||!x.visible||x.side===BackSide||x.depthWrite===false&&(x.transparent||x.blending!==1))
 }
 
 export function createWorldRay(getScene:()=>Scene|null,isOwn:(o:Object3D)=>boolean):WorldRay{
@@ -31,7 +32,9 @@ export function createWorldRay(getScene:()=>Scene|null,isOwn:(o:Object3D)=>boole
       // Anything hung on a skeleton (avatar bodies, accessories, held items) is not ground.
       if((obj as {isBone?:boolean}).isBone||(obj as {isSkinnedMesh?:boolean}).isSkinnedMesh)return
       const mesh=obj as Mesh
-      if(mesh.isMesh&&!(obj as {isInstancedMesh?:boolean}).isInstancedMesh&&mesh.geometry&&!skipMaterial(mesh.material))list.push(mesh)
+      // 並べた物（草・木）は数が多いと重いので、少ないときだけ数える
+      const inst=(obj as {isInstancedMesh?:boolean;count?:number})
+      if(mesh.isMesh&&(!inst.isInstancedMesh||(inst.count??0)<=MAX_INSTANCES)&&mesh.geometry&&!skipMaterial(mesh.material))list.push(mesh)
       for(const c of obj.children)walk(c)
     }
     walk(scene)

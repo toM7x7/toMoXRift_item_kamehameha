@@ -55,14 +55,24 @@ export const STAGE_UP_AT=STAGES.slice(0,-1).map(s=>s.until)
 export const WIND_S=.22,THROW_S=.16,LAUNCH_S=WIND_S+THROW_S*.5
 /** 大きさ 0..1（溜めの大きさの割合）。大きい玉ほど遅く重い。 */
 export const sizeOf=r=>clamp((r-STAGES[0].r0)/(MAX_R-STAGES[0].r0),0,1)
-/** 放った直後の速さ（m/s）。 */
-export const launchSpeed=r=>lerp(10,3,sizeOf(r))
-/** 押しこんでいる間の加速（m/s²）と最高速（m/s）。大きい玉ほど重い。 */
-export const pressAccel=r=>lerp(14,5,sizeOf(r))
-export const maxSpeed=r=>lerp(22,11,sizeOf(r))
-/** 押さずにいると、この速さまで落ちて漂う（m/s）。 */
+/**
+ * 気弾らしさ 0..1（大きさで性格が変わる）。段 1 の終わり（半径 0.6 m）まで 1＝速い気弾、
+ * 段 2 の間に重くなり、段 3（半径 2.6 m 〜）は 0＝重い大玉。
+ */
+export const BOLT_R=STAGES[0].r1,HEAVY_R=STAGES[1].r1
+export const boltOf=r=>{const u=clamp((HEAVY_R-r)/(HEAVY_R-BOLT_R),0,1);return u*u*(3-2*u)}
+/** 気弾の速さ（m/s）：放った直後も、押さずに飛ぶ間も同じ。 */
+export const BOLT_SPEED=26
+/** 押さずにいると、この速さまで落ちて漂う（大玉、m/s）。 */
 export const DRIFT=2.5
-/** 押すのをやめてから漂いへ落ちる速さ（時定数 s）。 */
+/** 放った直後の速さ（m/s）。 */
+export const launchSpeed=r=>lerp(lerp(10,3,sizeOf(r)),BOLT_SPEED,boltOf(r))
+/** 押さずに飛ぶ速さ（m/s）。大玉は漂い、気弾は落ちない。 */
+export const cruiseSpeed=r=>lerp(DRIFT,BOLT_SPEED,boltOf(r))
+/** 押しこんでいる間の加速（m/s²）と最高速（m/s）。大きい玉ほど重い。 */
+export const pressAccel=r=>lerp(lerp(14,5,sizeOf(r)),30,boltOf(r))
+export const maxSpeed=r=>lerp(lerp(22,11,sizeOf(r)),34,boltOf(r))
+/** 押すのをやめてから、押さずに飛ぶ速さへ落ちる速さ（時定数 s）。 */
 export const DECAY_TAU=.8
 /** 押しこみの合図が途切れたら、この秒で押すのをやめたことにする（本人は PRESS_REFRESH_S ごとに送り直す）。 */
 export const PRESS_STALE_S=1.5
@@ -79,12 +89,13 @@ export const BOOM_S=6
 const STEP=1/120
 
 // --- 狙い（ゲームとしての強制） ---------------------------------------------
-/** 狙う距離の幅（足元から、m）：一番近い所（爆発の外）からこれだけ先まで。 */
-export const AIM_SPAN_M=16
+/** 狙う距離の幅（足元から、m）：一番近い所（爆発の外）からこれだけ先まで。気弾は遠くまで届く。 */
+export const AIM_SPAN_M=16,BOLT_SPAN_M=26
+export const aimSpan=r=>lerp(AIM_SPAN_M,BOLT_SPAN_M,boltOf(r))
 /** 見下ろす角度（度）→ 距離：これより下を見ていれば一番近く、AIM_FAR_DEG より上なら一番遠く。 */
 export const AIM_NEAR_DEG=-35,AIM_FAR_DEG=-3
 /**
- * 狙いの地面の点。左右の向きは視線のまま、距離は視線の上下で [minTargetDist(r), +AIM_SPAN_M] に強制する
+ * 狙いの地面の点。左右の向きは視線のまま、距離は視線の上下で [minTargetDist(r), +aimSpan(r)] に強制する
  * （カメラの見ている所をそのまま使うと、三人称ではほとんど 70 m 先になった）。高さは groundY（あとで本物の地面に合わせる）。
  */
 export function aimTarget(dir,feet,groundY,r,out=[0,0,0]){
@@ -92,41 +103,82 @@ export function aimTarget(dir,feet,groundY,r,out=[0,0,0]){
  if(hl<1e-4){hx=0;hz=-1}else{hx/=hl;hz/=hl}
  const pitch=Math.asin(clamp(dir[1]/(Math.hypot(dir[0],dir[1],dir[2])||1),-1,1))*180/Math.PI
  const u=clamp((pitch-AIM_NEAR_DEG)/(AIM_FAR_DEG-AIM_NEAR_DEG),0,1)
- const d=minTargetDist(r)+AIM_SPAN_M*u
+ const d=minTargetDist(r)+aimSpan(r)*u
  out[0]=feet[0]+hx*d;out[1]=groundY;out[2]=feet[2]+hz*d
  return out
 }
+/** 通り道の形：水平はまっすぐ、上下は「高いまま進んで、行き先の手前で落ちる」弧（崖の縁にひっかからない）。 */
+export function pathAt(origin,end,u,out=[0,0,0],e=2){
+ u=clamp(u,0,1)
+ const dy=end[1]-origin[1]
+ // 下りは後半に落ちる（u^e）、上りは前半に上がる。e が大きいほど、ぎりぎりまで高さを保つ
+ const w=dy<0?u**e:1-(1-u)**e
+ out[0]=origin[0]+(end[0]-origin[0])*u
+ out[1]=origin[1]+dy*w
+ out[2]=origin[2]+(end[2]-origin[2])*u
+ return out
+}
+const PATH_SAMPLES=24
+/** 通り道の長さ（m、折れ線で近似）。 */
+export function pathLength(origin,end,e=2){
+ let L=0;const a=[0,0,0],b=[...origin]
+ for(let i=1;i<=PATH_SAMPLES;i++){pathAt(origin,end,i/PATH_SAMPLES,a,e);L+=Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);b[0]=a[0];b[1]=a[1];b[2]=a[2]}
+ return L
+}
 /**
- * 玉がぶつかる所。origin から地面の点 ground（玉の下の端が触れる中心 = ground + r 上）へまっすぐ進む。
- * cast(origin, dir, far) が途中の物（壁・建物・坂）を返したら、そこで触れる。
- * 返す：{center（触れたときの玉の中心）, hit（触れた面の点＝爆発の位置）}
+ * 玉がぶつかる所。origin から、地面の点 ground の上（玉の下の端が触れる中心 = ground + r）へ pathAt の弧で進む。
+ * cast(from, dir, far) が途中の物（壁・建物・坂）を返したら、そこで触れる。
+ * 弧の形 e は pathShapes(r) を順に試し、行き先まで何にも触れない最初の形を使う（崖の下・塀の向こうを狙える）。
+ * どれも途中で触れるなら、一番遠くまで行ける形で、そこで爆発する。
+ * 返す：{end（弧の終わり）, e（弧の形）, k（触れる所の弧の進み 0..1）, center（触れたときの玉の中心）, hit（爆発の位置）}
  * @param {(o:number[],d:number[],far:number)=>({point:number[],normal:number[]}|null)} [cast]
  */
-export function planImpact(origin,ground,r,cast){
- const end=[ground[0],ground[1]+r,ground[2]]
- const dx=end[0]-origin[0],dy=end[1]-origin[1],dz=end[2]-origin[2],len=Math.hypot(dx,dy,dz)
- if(len<1e-4)return {center:end,hit:[...ground]}
- const dir=[dx/len,dy/len,dz/len]
- const h=cast?.(origin,dir,len+r)
- if(h){
-  // 面の向きに対して、中心が r 離れる所で止まる（斜めに当たるほど手前）
-  const cos=Math.max(.25,-(dir[0]*h.normal[0]+dir[1]*h.normal[1]+dir[2]*h.normal[2]))
-  const hd=Math.hypot(h.point[0]-origin[0],h.point[1]-origin[1],h.point[2]-origin[2])
-  const s=Math.max(0,hd-r/cos)
-  if(s<len)return {center:[origin[0]+dir[0]*s,origin[1]+dir[1]*s,origin[2]+dir[2]*s],hit:[...h.point]}
+export function planImpact(origin,ground,r,cast,segments=12){
+ let best=null
+ for(const e of pathShapes(r)){
+  const p=impactAlong(origin,ground,r,cast,segments,e)
+  if(p.k>=1)return p
+  if(!best||p.k*pathLength(origin,p.end,e)>best.k*pathLength(origin,best.end,best.e))best=p
  }
- return {center:end,hit:[...ground]}
+ return best
+}
+/** 下りの弧の形（u の指数）：ふつう → 高さを保って最後に落ちる。気弾はまずまっすぐ（1）を試す。 */
+export const PATH_SHAPES=[2,4,8]
+export const pathShapes=r=>boltOf(r)>.5?[1,...PATH_SHAPES]:PATH_SHAPES
+function impactAlong(origin,ground,r,cast,segments,e){
+ const end=[ground[0],ground[1]+r,ground[2]]
+ const a=[...origin],b=[0,0,0]
+ for(let i=1;i<=segments&&cast;i++){
+  const u0=(i-1)/segments,u1=i/segments
+  pathAt(origin,end,u1,b,e)
+  const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2],len=Math.hypot(dx,dy,dz)
+  if(len>1e-4){
+   const dir=[dx/len,dy/len,dz/len]
+   const h=cast([...a],dir,len+(i===segments?r:0))
+   if(h){
+    // 面の向きに対して、中心が r 離れる所で止まる（斜めに当たるほど手前）
+    const cos=Math.max(.25,-(dir[0]*h.normal[0]+dir[1]*h.normal[1]+dir[2]*h.normal[2]))
+    const hd=Math.hypot(h.point[0]-a[0],h.point[1]-a[1],h.point[2]-a[2])
+    // 触れる所がこの区間の手前（前の区間）にかかるときは、この区間の向きのまま戻る
+    const s=hd-r/cos
+    if(s<len||i<segments){const k=Math.max(0,u0+(u1-u0)*Math.min(1,s/len));return {end,e,k,center:pathAt(origin,end,k,[0,0,0],e),hit:[...h.point]}}
+   }
+  }
+  a[0]=b[0];a[1]=b[1];a[2]=b[2]
+ }
+ return {end,e,k:1,center:end,hit:[...ground]}
 }
 
 // --- 飛ぶ・押しこむ -----------------------------------------------------------
 /**
- * 放った玉の動きの記録を作る（t0 = 指先を離れる時刻）。target は触れたときの玉の中心、hit は爆発の位置。
- * 玉は origin → target をまっすぐ進み、着いたら（＝ぶつかったら）すぐ爆発する。
- * @param {{origin:number[],target:number[],hit?:number[],radius:number,groundY:number,t0:number}} o
+ * 放った玉の動きの記録を作る（t0 = 指先を離れる時刻）。end は弧の終わり、k は触れる所の進み（0..1）、hit は爆発の位置。
+ * 玉は pathAt の弧を進み、k に着いたら（＝ぶつかったら）すぐ爆発する。
+ * @param {{origin:number[],target:number[],k?:number,e?:number,hit?:number[],radius:number,groundY:number,t0:number}} o
  */
-export function createFlight({origin,target,hit,radius,groundY,t0}){
- const dx=target[0]-origin[0],dy=target[1]-origin[1],dz=target[2]-origin[2],len=Math.hypot(dx,dy,dz)||1e-6
- return {t:t0,t0,origin:[...origin],pos:[...origin],dir:[dx/len,dy/len,dz/len],len,went:0,
+export function createFlight({origin,target,k=1,e=2,hit,radius,groundY,t0}){
+ e=clamp(Number.isFinite(e)?e:2,1,12)
+ const len=Math.max(1e-6,pathLength(origin,target,e))
+ return {t:t0,t0,origin:[...origin],pos:[...origin],len,e,k:clamp(k,0,1),u:0,went:0,
   speed:launchSpeed(radius),radius,groundY,target:[...target],hit:hit?[...hit]:[target[0],groundY,target[2]],
   pressing:false,pressAt:-Infinity,queue:[],boomAt:null,boomPos:null,sink:0,
  }
@@ -146,22 +198,22 @@ export function forceBoom(f,t,pos){
 export function advanceFlight(f,t){
  if(f.boomAt!=null)return f
  if(!(t>f.t))return f
- const r=f.radius,vmax=maxSpeed(r),acc=pressAccel(r)
+ const r=f.radius,vmax=maxSpeed(r),acc=pressAccel(r),cruise=cruiseSpeed(r)
  while(f.t<t&&f.boomAt==null){
   const dt=Math.min(STEP,t-f.t)
   while(f.queue.length&&f.queue[0].t<=f.t+dt){const p=f.queue.shift();f.pressing=p.on;f.pressAt=p.t}
   if(f.pressing&&f.t-f.pressAt>PRESS_STALE_S)f.pressing=false
   if(f.t>=f.t0){
    if(f.pressing)f.speed=Math.min(vmax,f.speed+acc*dt)
-   else if(f.speed>DRIFT)f.speed=DRIFT+(f.speed-DRIFT)*Math.exp(-dt/DECAY_TAU)
-   f.went=Math.min(f.len,f.went+f.speed*dt)
-   const k=f.went
-   f.pos[0]=f.origin[0]+f.dir[0]*k;f.pos[1]=f.origin[1]+f.dir[1]*k;f.pos[2]=f.origin[2]+f.dir[2]*k
+   else if(f.speed>cruise)f.speed=cruise+(f.speed-cruise)*Math.exp(-dt/DECAY_TAU)
+   f.went+=f.speed*dt
+   f.u=Math.min(f.k,f.went/f.len)
+   pathAt(f.origin,f.target,f.u,f.pos,f.e)
   }
   f.t+=dt
   // 下の端が地面に近づくほど白熱（見た目だけ）
-  f.sink=clamp(1-(f.pos[1]-r-f.groundY)/Math.max(1,r),0,1)*clamp(f.went/f.len*3-2,0,1)
-  if(f.went>=f.len-1e-6){f.boomAt=f.t;f.boomPos=[...f.hit]}
+  f.sink=clamp(1-(f.pos[1]-r-f.groundY)/Math.max(1,r),0,1)*clamp(f.u/Math.max(1e-6,f.k)*3-2,0,1)
+  if(f.u>=f.k-1e-9){f.boomAt=f.t;f.boomPos=[...f.hit]}
   else if(f.t-f.t0>=MAX_FLIGHT_S){f.boomAt=f.t;f.boomPos=[...f.pos]}
  }
  return f

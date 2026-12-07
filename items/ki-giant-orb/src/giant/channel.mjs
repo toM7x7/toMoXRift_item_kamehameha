@@ -18,8 +18,8 @@ export const makeHold=on=>({v:1,t:'hold',on:!!on})
 /** 溜めている（ago：もう溜めた秒。4 秒ごとにくり返す）。 */
 export const makeCharge=ago=>({v:1,t:'charge',ago:round(Math.max(0,Math.min(600,ago)),2)})
 export const makeCancel=()=>({v:1,t:'cancel'})
-/** 放つ。target はぶつかるときの玉の中心、hit は爆発の位置。 */
-export const makeFire=({held,origin,target,hit,groundY})=>({v:1,t:'fire',held:round(held,3),origin:vec(origin),target:vec(target),hit:vec(hit),g:round(groundY)})
+/** 放つ。target は弧の終わり（地面＋半径）、k は触れる所の進み（0..1）、hit は爆発の位置。 */
+export const makeFire=({held,origin,target,k=1,e=2,hit,groundY})=>({v:1,t:'fire',held:round(held,3),origin:vec(origin),target:vec(target),k:round(Math.min(1,Math.max(0,k)),4),e:round(e,2),hit:vec(hit),g:round(groundY)})
 /** 押しこむ（押している間 0.5 秒ごとに on をくり返す）／やめる。 */
 export const makePress=on=>({v:1,t:'press',on:!!on})
 export const makeBoom=pos=>({v:1,t:'boom',pos:vec(pos)})
@@ -41,7 +41,9 @@ export function readEvent(event){
    if(!origin||!target||p.hit!==undefined&&!hit||!finite(p.held)||p.held<0||p.held>600||!finite(p.g)||Math.abs(p.g)>MAX_COORD)return null
    // 玉と狙いが離れすぎ（狙いは足元から 40 m ほど、玉は頭上 20 m まで）
    if(Math.hypot(target[0]-origin[0],target[2]-origin[2])>120)return null
-   return {senderId,t:'fire',held:p.held,origin,target,hit:hit??[target[0],p.g,target[2]],groundY:p.g}
+   const k=finite(p.k)&&p.k>=0&&p.k<=1?p.k:1
+   const e=finite(p.e)&&p.e>=1&&p.e<=12?p.e:2
+   return {senderId,t:'fire',held:p.held,origin,target,k,e,hit:hit??[target[0],p.g,target[2]],groundY:p.g}
   }
   case 'press':return typeof p.on==='boolean'?{senderId,t:'press',on:p.on}:null
   case 'boom':{const pos=readVec(p.pos);return pos?{senderId,t:'boom',pos}:null}

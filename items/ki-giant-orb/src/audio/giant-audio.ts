@@ -486,7 +486,8 @@ export class GiantAudio{
  }
 
  /** 飛行中・めり込み中の玉に対応するループを更新する。 */
- roll(id:string,pos:Vec,size:number,speed:number,sink:number):void{
+ /** press 0..1：押しこみ中は低いうなりと砂利を強める。 */
+ roll(id:string,pos:Vec,size:number,speed:number,sink:number,press=0):void{
   const c=this.ctx
   if(!c||c.state!=='running')return
 
@@ -497,21 +498,21 @@ export class GiantAudio{
   const scale=clamp(size,0,1)
   const velocity=clamp(speed,0,250)
   const moving=velocity/(velocity+12)
-  const depth=clamp(sink,0,1)
+  const depth=clamp(sink,0,1),push=clamp(press,0,1)
 
   position(pos,this.point)
   movePanner(slot.panner,this.point,t)
 
   target(
    slot.gain.gain,
-   (.06+.18*scale)*(.25+.75*moving)*(1+.25*depth),
+   (.06+.18*scale)*(.25+.75*moving)*(1+.25*depth)*(1+.9*push),
    t,
   )
-  target(slot.filter.frequency,155-65*scale+80*depth,t,.08)
+  target(slot.filter.frequency,155-65*scale+80*depth+140*push,t,.08)
   target(slot.sources[0]!.playbackRate,.75+.35*(1-scale)+.08*moving,t,.08)
   target(slot.sources[1]!.playbackRate,.9+.18*moving,t,.08)
 
-  if(slot.grit)target(slot.grit.gain,depth*.95,t,.055)
+  if(slot.grit)target(slot.grit.gain,Math.min(1,depth*.95+push*.55),t,.055)
  }
 
  /** 一発の音。遅延待ちを含めて最大32音まで。 */

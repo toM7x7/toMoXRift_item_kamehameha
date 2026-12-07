@@ -33,12 +33,12 @@ export function createGiantBook(){
    * 放つ。held は本人が溜めた秒（送られてくる）、origin は玉の中心、target はぶつかるときの玉の中心、hit は爆発の位置。
    * 溜めの合図を聞いていなかった人は、ここで溜めを作る。
    */
-  fire(userId,now,{held,origin,target,hit,groundY}){
+  fire(userId,now,{held,origin,target,k,e,hit,groundY}){
    let a=acts.get(userId)
    if(!a||a.releasedAt!=null||a.cancelledAt!=null)a=api.start(userId,now,held)
    a.releasedAt=now;a.held=held
    const radius=radiusOf(held)
-   a.ball=createFlight({origin,target,hit,radius,groundY,t0:now+LAUNCH_S})
+   a.ball=createFlight({origin,target,k,e,hit,radius,groundY,t0:now+LAUNCH_S})
    a.ball.userId=userId
    balls.push(a.ball)
    return a

@@ -12,8 +12,10 @@ import {BEAT_S,BOOM_S,FULL_S,STAGE_UP_AT,beatOf,boomRadius,heatOf,liftOf,radiusO
 import {createGiantBridge,type GiantBridge,type PoseActor} from './giant-bridge'
 import {createGiantVfx,type BallLook,type GiantVfx} from './vfx/giant-vfx'
 import {createPressVfx,type PressVfx} from './vfx/press-vfx'
+import {createEarthVfx,type EarthVfx} from './vfx/earth-vfx'
 import {GiantAudio} from './audio/giant-audio'
 import {createWorldRay} from './giant/world-ray'
+import {PhysicsRayProbe,type PhysicsRay} from './giant/physics-ray'
 
 export interface ItemProps{position?:[number,number,number];rotation?:[number,number,number];scale?:number}
 
@@ -37,6 +39,15 @@ const smooth01=(u:number)=>{u=Math.min(1,Math.max(0,u));return u*u*(3-2*u)}
 /** 押しこみの強さ 0..1（構えの入り・抜けをなめらかに）。 */
 const pressAmount=(act:{pressOn:boolean;pressAt:number},now:number)=>act.pressOn?smooth01((now-act.pressAt)/PRESS_IN_S):Number.isFinite(act.pressAt)?1-smooth01((now-act.pressAt)/PRESS_OUT_S):0
 const AO=new Vector3(),AD=new Vector3()
+/** 爆発のあと：煙と破片（s）、焦げ跡（s）。覚えておく数。 */
+const BLAST_S=8,SCORCH_S=30,MAX_WAKES=6
+interface Wake{pos:Vector3;groundY:number;radius:number;seed:number;t:number}
+/** 画質の段：VR・スマホは 0、PC は 2。 */
+const IS_MOBILE=typeof navigator!=='undefined'&&/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)
+/** 開発ページだけ：?q=0|1|2 で画質の段を固定する。 */
+const DEV_QUALITY=import.meta.env.DEV&&typeof location!=='undefined'&&/[?&]q=[012]/.test(location.search)?Number(/[?&]q=([012])/.exec(location.search)![1]):null
+/** 行き先の下に何も見つからないとき、足元からこれだけ下を地面とみなす（m）。途中で何かに当たればそこで爆発。 */
+const NO_GROUND_DROP_M=60
 
 const GrabCtx=GrabbableContext??createContext<GrabbableContextValue>(createDefaultGrabbableImplementation())
 const EventCtx=InstanceEventContext??createContext<InstanceEventContextValue|null>(null)
@@ -64,7 +75,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const latest=useRef({users,events,localId,preview,viewpoint,channel:ids.channel})
  latest.current={users,events,localId,preview,viewpoint,channel:ids.channel}
  const world=useRef<Group>(null),root=useRef<Group>(null)
- const bridgeRef=useRef<GiantBridge|null>(null),vfxRef=useRef<GiantVfx|null>(null),pressRef=useRef<PressVfx|null>(null),audioRef=useRef<GiantAudio|null>(null)
+ const bridgeRef=useRef<GiantBridge|null>(null),vfxRef=useRef<GiantVfx|null>(null),pressRef=useRef<PressVfx|null>(null),earthRef=useRef<EarthVfx|null>(null),quality=useRef(-1),audioRef=useRef<GiantAudio|null>(null)
  const stats=useRef({sent:0,received:0,rejected:0})
  const aimOverride=useRef<Vector3|null>(null)
  const [busy,setBusy]=useState(false),busyRef=useRef(false)
@@ -75,7 +86,11 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   center:new Vector3(),feet:new Vector3(),from:new Vector3(),hit:new Vector3(),palmL:new Vector3(),palmR:new Vector3(),
   /** 音を鳴らした印（技・玉ごと）。 */
   heard:new WeakMap<object,{stage:number;beat:number;thrown:boolean;push:number;buzz:number;crack:number;boom:boolean;fizzle:boolean}>(),
-  look:{heat:0,pulse:0,intake:0,sink:0,seed:0,groundY:0} as BallLook,
+  look:{heat:0,pulse:0,intake:0,sink:0,seed:0,groundY:0,press:0,vx:0,vy:0,vz:0} as BallLook,
+  /** 飛ぶ玉の前のフレームの位置（速度を測る）。 */
+  prev:new WeakMap<object,{x:number;y:number;z:number;t:number;vx:number;vy:number;vz:number}>(),
+  /** 爆発の跡（煙・破片・焦げ跡）。 */
+  wakes:[] as Wake[],
   /** 放った人の体の向き（玉の狙いへ）。 */
   faceYaw:new Map<string,number>(),
   holding:new Set<string>(),
@@ -116,6 +131,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const centerOnTip=(a:PoseActor,r:number,out:Vector3)=>{tipOf(a,out);out.y+=r*(1-TIP_SINK)+liftOf(r);return out}
 
  const worldRay=useMemo(()=>createWorldRay(()=>get().scene,o=>{for(let p:Object3D|null=o;p;p=p.parent)if(p===root.current)return true;return false}),[get])
+ const physRef=useRef<PhysicsRay|null>(null)
  type Aim={dir:number[];feet:number[];groundY:number;ground:(x:number,z:number)=>number|null;cast:(o:number[],d:number[],far:number)=>{point:number[];normal:number[]}|null}
  const aimRef=useRef(()=>null as Aim|null)
  aimRef.current=()=>{
@@ -126,8 +142,18 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   const d=import.meta.env.DEV&&aimOverride.current?aimOverride.current:s.camDir
   const top=a.feet.y+a.eyeHeight+GROUND_PROBE_UP_M
   return {dir:[d.x,d.y,d.z],feet:[a.feet.x,a.feet.y,a.feet.z],groundY:a.feet.y,
-   ground:(x,z)=>worldRay.groundAt(x,z,top),
-   cast:(o,dd,far)=>{const h=worldRay.cast(AO.fromArray(o),AD.fromArray(dd),far,.4);return h?{point:h.point,normal:h.normal}:null}}
+   // 地面＝物理の当たり（人が立つ所）と見た目の面の、高いほう。どちらも無ければ足元より下へ落ちていく（空中では爆発しない）
+   ground:(x,z)=>{
+    const p=physRef.current?.groundAt(x,z,top)??null,m=worldRay.groundAt(x,z,top)
+    if(p==null&&m==null)return a.feet.y-NO_GROUND_DROP_M
+    return Math.max(p??-Infinity,m??-Infinity)
+   },
+   // 通り道：物理と見た目の、近いほうに当たる
+   cast:(o,dd,far)=>{
+    AO.fromArray(o);AD.fromArray(dd)
+    const p=physRef.current?.cast(AO,AD,far,.4)??null,m=worldRay.cast(AO,AD,far,.4)
+    const h=p&&(!m||p.distance<=m.distance)?p:m
+    return h?{point:h.point,normal:h.normal}:null}}
  }
  const centerRef=useRef((_held:number)=>null as number[]|null)
  centerRef.current=held=>{
@@ -184,7 +210,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     case 'hold':holders.event(e.senderId,e.on);break
     case 'charge':holders.charge(e.senderId);book.start(e.senderId,now,e.ago);break
     case 'cancel':book.cancel(e.senderId,now);break
-    case 'fire':holders.charge(e.senderId);book.fire(e.senderId,now,{held:e.held,origin:e.origin,target:e.target,hit:e.hit,groundY:e.groundY});break
+    case 'fire':holders.charge(e.senderId);book.fire(e.senderId,now,{held:e.held,origin:e.origin,target:e.target,k:e.k,e:e.e,hit:e.hit,groundY:e.groundY});break
     case 'press':if(!e.on||rate.allow(e.senderId,performance.now()))book.press(e.senderId,now,e.on);break
     case 'boom':book.boom(e.senderId,now,e.pos);break
    }
@@ -201,7 +227,10 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   try{const {gl,camera}=get();v.begin(0,camera);v.end();for(const o of v.warmables)o.visible=true;(gl as {compile?:(o:Object3D,c:Camera,s?:Scene)=>unknown}).compile?.(v.root,camera,scene);v.begin(0,camera);v.end()}catch{/* optional */}
   const pv=createPressVfx();g.add(pv.root);pressRef.current=pv
   try{const {gl,camera}=get();pv.begin(0,camera);for(const o of pv.warmables)o.visible=true;(gl as {compile?:(o:Object3D,c:Camera,s?:Scene)=>unknown}).compile?.(pv.root,camera,scene);pv.end()}catch{/* optional */}
-  return()=>{g.remove(v.root);v.dispose();vfxRef.current=null;g.remove(pv.root);pv.dispose();pressRef.current=null}
+  const ev=createEarthVfx();g.add(ev.root);earthRef.current=ev
+  try{const {gl,camera}=get();ev.begin(0,camera);for(const o of ev.warmables)o.visible=true;(gl as {compile?:(o:Object3D,c:Camera,s?:Scene)=>unknown}).compile?.(ev.root,camera,scene);ev.begin(0,camera);ev.end()}catch{/* optional */}
+  quality.current=-1
+  return()=>{g.remove(v.root);v.dispose();vfxRef.current=null;g.remove(pv.root);pv.dispose();pressRef.current=null;g.remove(ev.root);ev.dispose();earthRef.current=null}
  },[get,scene])
  useEffect(()=>{if(preview)return;const a=new GiantAudio();audioRef.current=a;return()=>{a.dispose();if(audioRef.current===a)audioRef.current=null}},[preview])
  useEffect(()=>()=>{controller.cancel()},[controller])
@@ -223,8 +252,10 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const drawCharge=(vfx:GiantVfx,a:PoseActor,act:Act,now:number)=>{
   const held=now-act.startedAt,r=radiusOf(held),beat=beatOf(held)
   const c=centerOnTip(a,r*(1+.05*beat),s.center)
-  const L=s.look;L.heat=heatOf(held);L.pulse=beat;L.intake=1;L.sink=0;L.seed=seedOf(act.userId);L.groundY=a.feet.y
+  const L=s.look;L.heat=heatOf(held);L.pulse=beat;L.intake=1;L.sink=0;L.seed=seedOf(act.userId);L.groundY=a.feet.y;L.press=0;L.vx=L.vy=L.vz=0
   vfx.ball(c,r*(1+.05*beat),L)
+  // 段 2 の半ばから、足元の小石が浮かぶ
+  if(L.heat>1.5)earthRef.current?.pebbles(a.feet,1.2+1.3*Math.min(1,(L.heat-1.5)/1.5),Math.min(1,(L.heat-1.5)/1.5)*(1+.3*beat),L.seed)
   for(let i=0;i<STAGE_UP_AT.length;i++){const age=held-STAGE_UP_AT[i];if(age>=0&&age<BURST_S)vfx.burst(c,r,i+2,age)}
   if(L.heat>2)vfx.aura(a.feet,1.1+.6*(L.heat-2),Math.min(1,(L.heat-2)*1.5)*(1+.4*beat))
   const audio=audioRef.current
@@ -248,7 +279,10 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   for(const uid of book.tick(now,isPresent)){bridge?.release(uid);s.faceYaw.delete(uid)}
   rest.bodyHeld=bodyFollows&&held
 
-  vfx?.begin(now,state.camera)
+  const ev=earthRef.current
+  const q=import.meta.env.DEV&&DEV_QUALITY!=null?DEV_QUALITY:state.gl.xr.isPresenting||IS_MOBILE?0:2
+  if(q!==quality.current){quality.current=q;vfx?.setQuality(q as 0|2);ev?.setQuality(q as 0|2)}
+  vfx?.begin(now,state.camera);ev?.begin(now,state.camera)
   const pv=pressRef.current,audio=audioRef.current
   pv?.begin(now,state.camera);audio?.listen(state.camera);audio?.begin()
   const acting=new Set<string>()
@@ -281,12 +315,18 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   }
   // 放った玉と爆発
   if(vfx)for(const b of book.balls()){
-   const L=s.look;L.seed=seedOf(b.userId??'');L.groundY=b.groundY;L.intake=0;L.pulse=0
+   const L=s.look;L.seed=seedOf(b.userId??'');L.groundY=b.groundY;L.intake=0;L.pulse=0;L.press=0;L.vx=L.vy=L.vz=0
    const owner=b.userId?book.get(b.userId):undefined,amt=owner&&owner.ball===b?pressAmount(owner,now):0
    const h=heardOf(b)
    if(b.boomAt==null||now<b.boomAt){
     // 飛んでいる玉の熱さは大きさから。押しこまれている間は震えて、ばちばちが強まる
-    L.heat=Math.min(3,3*Math.min(1,.35+b.radius/10)+.5*amt);L.sink=b.sink;L.pulse=.55*amt
+    L.heat=Math.min(3,3*Math.min(1,.35+b.radius/10)+.5*amt);L.sink=b.sink;L.pulse=.55*amt;L.press=amt
+    // 速度：前のフレームとの差（なめらかに）
+    let pr=s.prev.get(b)
+    if(!pr){pr={x:b.pos[0],y:b.pos[1],z:b.pos[2],t:now,vx:0,vy:0,vz:0};s.prev.set(b,pr)}
+    const dt=now-pr.t
+    if(dt>1e-4){const k=Math.min(1,dt/.08);pr.vx+=((b.pos[0]-pr.x)/dt-pr.vx)*k;pr.vy+=((b.pos[1]-pr.y)/dt-pr.vy)*k;pr.vz+=((b.pos[2]-pr.z)/dt-pr.vz)*k;pr.x=b.pos[0];pr.y=b.pos[1];pr.z=b.pos[2];pr.t=now}
+    L.vx=pr.vx;L.vy=pr.vy;L.vz=pr.vz
     s.center.fromArray(b.pos)
     const tr=amt*b.radius*PRESS_TREMBLE
     if(tr>0)s.center.add(s.tmp.set(Math.sin(now*61+1.3),Math.sin(now*53+.2),Math.sin(now*67+2.1)).multiplyScalar(tr))
@@ -294,10 +334,14 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     // 玉の下の地面：低くなるほど土煙。押しこんでいると強い
     const low=Math.min(1,Math.max(0,1-(b.pos[1]-b.radius-b.groundY)/(b.radius*.8+1)))
     s.hit.set(b.pos[0],b.groundY,b.pos[2]);pv?.dust(s.hit,b.radius,low*(.3+.7*amt),seedOf(b.userId??''))
-    audio?.roll(String(b.t0)+(b.userId??''),s.center,sizeOf(b.radius),b.speed,b.sink)
+    audio?.roll(String(b.t0)+(b.userId??''),s.center,sizeOf(b.radius),b.speed,b.sink,amt)
    }else if(now-b.boomAt<BOOM_S){
     s.center.fromArray(b.boomPos!);vfx.boom(s.center,boomRadius(b.radius),now-b.boomAt,L.seed)
-    if(!h.boom){h.boom=true;audio?.play('boom',s.center,{size:sizeOf(b.radius)})}
+    if(!h.boom){
+     h.boom=true;audio?.play('boom',s.center,{size:sizeOf(b.radius)})
+     s.wakes.push({pos:s.center.clone(),groundY:b.groundY,radius:boomRadius(b.radius),seed:L.seed,t:b.boomAt})
+     if(s.wakes.length>MAX_WAKES)s.wakes.shift()
+    }
    }
   }
   // 持っているだけ：右の指先に小さな灯（体は持つ構え）
@@ -309,13 +353,18 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    for(const uid of holding){
     const a=resolveActor(uid,uid===st.localId);if(!a)continue
     if(!a.isInVR)bridge.hold(a,true,bridge.bodyYaw(uid)??a.yaw)
-    if(vfx){tipOf(a,s.center);s.center.y+=HOLD_FLAME_R;const L=s.look;L.heat=0;L.pulse=0;L.intake=0;L.sink=0;L.seed=seedOf(uid);L.groundY=a.feet.y;vfx.ball(s.center,HOLD_FLAME_R,L)}
+    if(vfx){tipOf(a,s.center);s.center.y+=HOLD_FLAME_R;const L=s.look;L.heat=0;L.pulse=0;L.intake=0;L.sink=0;L.press=0;L.vx=L.vy=L.vz=0;L.seed=seedOf(uid);L.groundY=a.feet.y;vfx.ball(s.center,HOLD_FLAME_R,L)}
    }
    for(const uid of s.holding)if(!holding.has(uid)){const a=resolveActor(uid,uid===st.localId);if(a)bridge.hold(a,false)}
    s.holding=holding
   }
+  // 爆発の跡：煙と破片は 8 秒、焦げ跡は 30 秒
+  if(ev){
+   for(let i=s.wakes.length-1;i>=0;i--){const w=s.wakes[i];if(now-w.t>=SCORCH_S||now<w.t-1)s.wakes.splice(i,1)}
+   for(const w of s.wakes){const age=Math.max(0,now-w.t);if(age<BLAST_S)ev.blast(w.pos,w.radius,w.groundY,age,w.seed);s.hit.set(w.pos.x,w.groundY,w.pos.z);ev.scorch(s.hit,w.radius,age,w.seed)}
+  }
   rest.hidden=held
-  vfx?.end();pv?.end();audio?.end()
+  vfx?.end();pv?.end();ev?.end();audio?.end()
 
   const isBusy=st.localId?book.stateOf(st.localId)!=='idle':false
   if(isBusy!==busyRef.current){busyRef.current=isBusy;setBusy(isBusy)}
@@ -324,7 +373,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    const me=st.localId?book.get(st.localId):undefined,b=me?.ball
    report.current={placementId,heldByMe:mine,heldAny:held,now,state:st.localId?book.stateOf(st.localId):null,
     act:me?{held:me.releasedAt==null?now-me.startedAt:me.held,stage:stageOf(me.releasedAt==null?now-me.startedAt:me.held),radius:radiusOf(me.releasedAt==null?now-me.startedAt:me.held),released:me.releasedAt!=null,pressOn:me.pressOn}:null,
-    ball:b?{pos:b.pos.map((x:number)=>+x.toFixed(2)),speed:+b.speed.toFixed(2),pressing:b.pressing,went:+b.went.toFixed(2),len:+b.len.toFixed(2),boomAt:b.boomAt,target:b.target,hit:b.hit}:null,
+    ball:b?{pos:b.pos.map((x:number)=>+x.toFixed(2)),speed:+b.speed.toFixed(2),pressing:b.pressing,u:+b.u.toFixed(3),k:+b.k.toFixed(3),boomAt:b.boomAt,target:b.target,hit:b.hit}:null,
     balls:book.balls().length,last:controller.state.last,stats:{...stats.current},audio:audioRef.current?.report()??null,
     pose:(bridge as unknown as {debug?:()=>unknown})?.debug?.()??null}
   }
@@ -342,6 +391,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  },[placementId,ids,clock,controller,book])
 
  return <group ref={root}>
+  <PhysicsRayProbe sink={physRef}/>
   <group position={position} rotation={rotation} scale={scale}>
    <GrabbableSafe id={ids.grab} transform={REST_TRANSFORM} enabled={!preview} onUseStart={onUseStart} onUseEnd={onUseEnd}>
     <RestOrb link={rest} autoId={ids.auto} enabled={!preview&&!busy&&!heldAny&&!!localId} onAuto={onAuto}/>
