@@ -5,7 +5,7 @@ import {Group,Vector3,type Camera,type Object3D,type PerspectiveCamera,type Scen
 import {createActionBook} from './orb/actions.mjs'
 import {anchorKind,anchorWeight,avatarPoint,lerpVec,pcBeamOrigin,phaseAnchor,rotateYaw,validVec,vrAimDir,vrHandsMidpoint,type AnchorKind} from './orb/anchors.mjs'
 import {channelFor,createRateGate,grabIdFor,interactIdFor,makeAim,makeClash,makeHold,makePush,readEvent} from './orb/channel.mjs'
-import {CLASH_SEND_S,clashHubOf,clashStanding,clashedHead,type Clash,type ClashStanding} from './orb/clash.mjs'
+import {CLASH_SEND_S,clashHubOf,clashStanding,clashedHead,type Clash,type ClashStanding,MASH_WINDOW_S,RUSH_HOLD_S,RUSH_SPEED,holdUntil,powerOf} from './orb/clash.mjs'
 import {createThrustDetector} from './orb/thrust.mjs'
 import {createClashVisual,type ClashVisual} from './vfx/clash-visual'
 import {canSteer,createAimSender,followWeight,followYaw,stepAim} from './orb/steer.mjs'
@@ -14,7 +14,8 @@ import {createAimGuide,type AimGuide} from './vfx/aim-guide'
 import {HOLD_REFRESH_S,createHolderBook,nearestPlayer} from './orb/holder.mjs'
 import {createOrbClock,type OrbClock} from './orb/clock.mjs'
 import {createLocalController} from './orb/controller.mjs'
-import {beamLook,canInfuse,fizzleLook,heldForCharge,infuse,infuseLook,orbLook,poseClock,stageOf,type BeamLook,type InfuseLook,type FizzleLook,type OrbAction,type OrbLook,type PoseClock} from './orb/timeline.mjs'
+import {dropKi,kiLinkOf,readKi,wallNow,writeKi} from './link/ki-link.mjs'
+import {INFUSE_MAX,beamLook,canInfuse,fizzleLook,heldForCharge,infuse,infuseLook,orbLook,poseClock,stageOf,type BeamLook,type InfuseLook,type FizzleLook,type OrbAction,type OrbLook,type PoseClock} from './orb/timeline.mjs'
 import {createPoseBridge,type PoseActor,type PoseBridge} from './pose-bridge'
 import {KiAudio} from './audio/ki-audio'
 import {findAvatarParts,measureAvatarHue,type AvatarHue} from './avatar-color'
@@ -170,7 +171,14 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   // VR: pushing the hands forward is a press; rings that reach my palms (pushed back) buzz.
   thrust:createThrustDetector(),thrustPt:[0,0,0],thrustDir:[0,0,1],backPh:[0,0],
   fxShown:[] as unknown[],
+  /** ki-link に書く 1 件（使い回す）。 */
+  kiBalls:[] as any[],
+  /** ki-link（C3）：玉に止められた光線の先端（d：撃ち出す点から m、t：時刻、res：決着）。玉が消えたら、そこから伸び直す。 */
+  kiCuts:new WeakMap<object,{d:number;t:number;res:string;d0:number;p:number;vel:number}>(),
+  kiRec:{id:'',item:'ki-charge-orb',kind:'beam',owner:'',placement:'',shot:'',phase:'beam',pos:[0,0,0],dir:[0,0,-1],len:0,radius:0,speed:0,power:0,push:0,live:true,hue:null} as Record<string,any>,
  }),[])
+ // ki-link：外したら自分の記録を消す
+ useEffect(()=>()=>{dropKi(kiLinkOf(scene.userData),`ki-charge-orb:${placementId}:`,true)},[scene,placementId])
 
  /** feet / yaw / VR state of a user this frame (camera fallback when the host gives no movement). */
  const resolveActor=useCallback((userId:string,isLocal:boolean):PoseActor|null=>{
@@ -181,7 +189,7 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   let a=scratch.actors.get(userId)
   if(!a){a={userId,isLocal,isInVR:false,feet:new Vector3(),yaw:0,pitch:0,eyeHeight:1.5};scratch.actors.set(userId,a)}
   a.isLocal=isLocal
-  a.eyeHeight=typeof eye==='number'&&eye>.5&&eye<3?eye:1.5
+  a.eyeHeight=typeof eye==='number'&&eye>.25&&eye<3?eye:1.5 // small mascot avatars see from about 0.5 m
   // Trust the host's movement whenever it gives one (a player may well stand at the spawn origin
   // facing yaw 0). Only without a usable movement, derive feet / yaw from the camera.
   if(isLocal&&(!m||!validVec(m.position))){
@@ -550,7 +558,9 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    if(host==='world'){
     vis.orb.root.position.copy(s.orbPos)
     let shown=look
-    if(link.scale!==1){shown=Object.assign(s.scaledLook,look);shown.radius=look.radius*link.scale}
+    // Small avatars (mascots, eye height under 1.5 m) get a smaller orb, at most down to half, so it does not hide the pose.
+    const sizer=ownerActor??holderActor,bodyK=sizer?Math.max(.5,Math.min(1,sizer.eyeHeight/1.5)):1,k=link.scale*bodyK
+    if(k!==1){shown=Object.assign(s.scaledLook,look);shown.radius=look.radius*k}
     vis.orb.update(shown,link.frame)
    }
    // The aura at the charger's feet: faint while charging (where the light used to fall), full at stage 3.
@@ -562,6 +572,8 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
 
    // Beams (and the fizzle puff of the orb's owner).
    let slot=0
+   // ki-link: the other items' balls on this screen (C1: one held by a beam stops its head).
+   const kiBalls=readKi(kiLinkOf(scene.userData),wallNow(),{kind:'ball',notItem:'ki-charge-orb'},s.kiBalls)
    const show=(a:OrbAction,isOwner:boolean)=>{
     if(slot>=BEAM_SLOTS)return
     const c=poseClock(a,now)
@@ -607,6 +619,46 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
       }
       if(b.tail>=b.head)b.active=false
      }
+     // ki-link (C1): a finger giant orb (another item) held by this beam: the head stops where the beam enters it.
+     let ballDuel:ClashStanding|null=null
+     if(b.active){
+      let r=null as any
+      for(const x of kiBalls)if(x.by===a.userId){r=x;break}
+      const kc=s.kiCuts.get(a)
+      if(r){
+       let cut=(r.at[0]-s.beamOrigin.x)*s.beamDir.x+(r.at[1]-s.beamOrigin.y)*s.beamDir.y+(r.at[2]-s.beamOrigin.z)*s.beamDir.z
+       // C4: the record may be a frame old (the other item draws after this one): carry it on by the ball's speed.
+       const late=Math.min(.1,Math.max(0,wallNow()-r.seen))
+       if(late>0&&r.speed>0)cut+=r.speed*late*(r.dir[0]*s.beamDir.x+r.dir[1]*s.beamDir.y+r.dir[2]*s.beamDir.z)
+       // C3: the ball won, or a draw: this beam lets go now. The beam won: it chases the blown-away ball a little longer.
+       // C2: otherwise, while the ball holds it, the beam stays up (the ball's owner ends it after 6 s at most).
+       if(r.res==='ball'||r.res==='draw'){if(!a.cut)holdUntil(a,now+.02,true)}
+       else holdUntil(a,now+(r.res==='beam'?RUSH_HOLD_S:.4))
+       const d=Math.max(0,cut),d0=kc?.d0??d
+       // C4: who is winning, shown by the beam itself (as in a beam clash): 0.5 where the ball was caught,
+       // 0 at the ball's winning edge, 1 at the beam's: 10 m either way from there, or the palms (ki-giant-orb tugEdges).
+       const near=Math.max(1.2,d0-10),far=d0+10
+       const p=d<=d0?.5*Math.min(1,Math.max(0,(d-near)/Math.max(.5,d0-near))):.5+.5*Math.min(1,(d-d0)/Math.max(.5,far-d0))
+       const dt=kc?now-kc.t:0,vel=kc&&dt>1e-4?kc.vel+((p-kc.p)/dt-kc.vel)*Math.min(1,dt/.25):0
+       s.kiCuts.set(a,{d,t:now,res:kc?.res&&kc.res!==''?kc.res:r.res,d0,p,vel})
+       if(!r.res&&!k){
+        ballDuel=clashStanding({p,vel,result:null} as unknown as Clash,'a',s.standings[slot])
+        // My palms, pushed back: each ring that arrives buzzes (VR), as in a beam clash.
+        if(a.userId===st.localId&&ballDuel.back>.05)for(let q=0;q<2;q++){
+         const ph=(now*ballDuel.backHz+q*.5)%1
+         if(ph<s.backPh[q])buzz(state.gl.xr.getSession?.(),null,.3+.5*ballDuel.back,40)
+         s.backPh[q]=ph
+        }
+       }
+       if(cut<b.head)b.head=Math.max(0,cut)
+      }else if(kc){
+       // The ball is gone (blown up, or moved on): the head rushes on from where it stopped instead of jumping.
+       // A beam that lost (or drew) stays where it was cut while it lets go.
+       const d=kc.res==='ball'||kc.res==='draw'?kc.d:kc.d+RUSH_SPEED*Math.max(0,now-kc.t)
+       if(d<b.head)b.head=d;else s.kiCuts.delete(a)
+      }
+      if(b.tail>=b.head)b.active=false
+     }
      // VR: pushing my hands forward along the beam is a press.
      if(a.userId===st.localId&&(c.phase==='thrust'||c.phase==='beam')){
       const act=s.actors.get(a.userId),vs=act?.isInVR?stanceOf(act,now,null):null
@@ -616,10 +668,20 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
       }else s.thrust.reset()
      }
      const il=infuseLook(a,now,b.head,s.infuseLooks[slot])
+     // ki-link（C0）：この光線をシーンの目印に書く（指先の大玉など別アイテムが読む）。押し合い中なら先端はぶつかった点まで。
+     {const R=s.kiRec;R.id=`ki-charge-orb:${placementId}:${slot}`;R.placement=placementId;R.owner=a.userId;R.shot=String(a.startedAt);R.phase='beam'
+      s.beamOrigin.toArray(R.pos);s.beamDir.toArray(R.dir);R.len=b.head;R.radius=b.radius;R.speed=0;R.power=a.charge??1;R.push=il.fill/INFUSE_MAX;R.live=pub.live
+      // Push force on the shared scale (stage + 0.5 per press a second, the same as a beam clash).
+      let mash=0;for(const t of a.presses??[])if(now-t>=0&&now-t<=MASH_WINDOW_S)mash++
+      R.force=powerOf(stageOf(a.charge??1),mash/MASH_WINDOW_S)
+      const hue=a.userId===st.localId?myColor.hue:hueBook.get(a.userId);R.hue=Number.isFinite(hue)?hue:null
+      writeKi(kiLinkOf(scene.userData),R,wallNow())}
      if(import.meta.env.DEV)s.fxShown[slot]={userId:a.userId,head:b.head,radius:b.radius,fill:il.fill,flare:il.flare,presses:il.count,extra:a.extra??0,infused:a.infused??0,cut:!!a.cut,invade,
-      duel:duel?{share:duel.share,adv:duel.adv,thick:duel.thick,fray:duel.fray,back:duel.back,dome:duel.dome,mouth:duel.mouth}:null}
+      duel:duel?{share:duel.share,adv:duel.adv,thick:duel.thick,fray:duel.fray,back:duel.back,dome:duel.dome,mouth:duel.mouth}:null,
+      ball:ballDuel?{share:ballDuel.share,adv:ballDuel.adv,thick:ballDuel.thick,fray:ballDuel.fray,back:ballDuel.back,dome:ballDuel.dome}:null}
      vis.beams[slot].setPalette(paletteOf(a.userId))
-     vis.beams[slot++].update({beam:b,fizzle:null,origin:s.beamOrigin,dir:s.beamDir,time:now,clashing:pushing,infuse:il,duel,invade,foe})
+     // A ball holding the beam: the ball's item draws the meeting point; the beam shows the standing (C4).
+     vis.beams[slot++].update({beam:b,fizzle:null,origin:s.beamOrigin,dir:s.beamDir,time:now,clashing:pushing||!!ballDuel,infuse:il,duel:duel??ballDuel,invade,foe})
      if(hearing)audio!.beam(a,c,b,s.beamOrigin,s.beamDir)
     }else if(isOwner&&!c.fired){
      const f:FizzleLook=fizzleLook(c,s.fizzle)
@@ -629,6 +691,7 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    for(const a of book.actions())show(a,a===owner)
    for(const a of book.trail())show(a,false)
    for(let i=slot;i<BEAM_SLOTS;i++){vis.beams[i].hide();if(import.meta.env.DEV)s.fxShown[i]=null}
+   {const link=kiLinkOf(scene.userData);for(let i=slot;i<BEAM_SLOTS;i++)link.recs.delete(`ki-charge-orb:${placementId}:${i}`)}
    // The clash point is drawn by the orb whose beam is the referee's side (once per screen).
    let drawn:Clash|null=null
    for(const c of hub.clashes())if(owns(c.actionA)){drawn=c;break}
@@ -688,6 +751,8 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    },
    setAim:(dir:number[]|null)=>{aimOverride.current=dir?new Vector3().fromArray(dir).normalize():null},
    report:()=>report.current,
+   /** ki-link (C0): every record on the scene beacon now (my beams and the other item's balls). */
+   kiLink:()=>readKi(kiLinkOf(scene.userData),wallNow(),{}).map((r:any)=>({...r,pos:[...r.pos],dir:[...r.dir],at:[...r.at]})),
    /** Sound: __kiOrb.find().audio.play('fire', 3) / .report() / .unlock() */
    audio:{
     play:(id:CueId,stage?:number)=>audioRef.current?.play(id,stage)??false,
@@ -696,7 +761,7 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    },
   }
   return()=>{delete node.userData.kiOrbDev}
- },[placementId,ids,clock,controller,book])
+ },[placementId,ids,clock,controller,book,scene])
 
  return <group ref={root}>
   <group ref={placed} position={position} rotation={rotation} scale={scale}>

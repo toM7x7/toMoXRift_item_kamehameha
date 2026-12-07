@@ -22,7 +22,7 @@ const finite=x=>typeof x==='number'&&Number.isFinite(x)
 export const validVec=v=>!!v&&finite(v.x)&&finite(v.y)&&finite(v.z)
 
 export function eyeScale(eyeHeight){
- const e=finite(eyeHeight)&&eyeHeight>.5&&eyeHeight<3?eyeHeight:REF_EYE
+ const e=finite(eyeHeight)&&eyeHeight>.25&&eyeHeight<3?eyeHeight:REF_EYE
  return e/REF_EYE
 }
 

@@ -32,8 +32,10 @@ const ITEM_POS:[number,number,number]=[0,0,-1.5]
 
 interface LabUser{id:string;displayName:string;position:{x:number;y:number;z:number};yaw:number;pitch:number;isInVR:boolean;vrTracking?:VRTrackingData;eye:number;color:string}
 /** Mutable lab people (scenarios move them through window.__kiOrb.lab). */
+// ?eye=<m>: the local avatar's eye height as the host reports it (small mascot avatars: about 0.5).
+const DEV_EYE=(e=>Number.isFinite(e)&&e>.2&&e<3?e:1.5)(Number(new URLSearchParams(location.search).get('eye')))
 const lab={
- local:{id:'local-dev',displayName:'わたし',position:{x:0,y:0,z:0},yaw:0,pitch:0,isInVR:false,vrTracking:undefined,eye:1.5,color:'#e3d7c4'} as LabUser,
+ local:{id:'local-dev',displayName:'わたし',position:{x:0,y:0,z:0},yaw:0,pitch:0,isInVR:false,vrTracking:undefined,eye:DEV_EYE,color:'#e3d7c4'} as LabUser,
  remotes:[{id:'remote-a',displayName:'となりの人',position:{x:2.2,y:0,z:-3.2},yaw:Math.PI/2,pitch:0,isInVR:false,vrTracking:undefined,eye:1.5,color:'#7fa7c9'}] as LabUser[],
 }
 /** A two-handed VR reach in front of the chest (avatar-relative, -Z forward). */

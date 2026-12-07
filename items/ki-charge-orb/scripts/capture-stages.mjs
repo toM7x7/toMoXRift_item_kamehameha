@@ -62,7 +62,7 @@ function imageStats(file){
  return {mean:+mean.toFixed(1),std:+Math.sqrt(sum2/n-mean*mean).toFixed(1),glow:+(glow/n).toFixed(4),hot:+(hot/n).toFixed(4)}
 }
 
-const browser=await chromium.launch({executablePath:exe,args:['--use-angle=d3d11','--ignore-gpu-blocklist','--enable-gpu']})
+const browser=await chromium.launch({executablePath:exe,args:['--use-angle=d3d11','--mute-audio','--ignore-gpu-blocklist','--enable-gpu']})
 const results={},info={},errors=[],shots=[]
 const check=(name,ok,detail)=>{results[name]={ok:!!ok,detail};console.log(ok?'PASS':'FAIL',name,detail===undefined?'':JSON.stringify(detail))}
 

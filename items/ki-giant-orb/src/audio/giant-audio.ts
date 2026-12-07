@@ -2,10 +2,12 @@ import type {Camera} from 'three'
 import {Quaternion,Vector3} from 'three'
 
 type Vec={x:number;y:number;z:number}|ArrayLike<number>
-export type GiantSound='stage2'|'stage3'|'beat'|'throw'|'push'|'fizzle'|'sinkStart'|'boom'
+export type GiantSound=
+ 'stage2'|'stage3'|'beat'|'throw'|'push'|'fizzle'|'sinkStart'|'boom'|
+ 'clashHit'|'clashBreak'
 
 type LoopKind='charge'|'roll'
-type BufferKey=GiantSound|'chargeLoop'|'rollLoop'|'gritLoop'
+type BufferKey=GiantSound|'chargeLoop'|'rollLoop'|'gritLoop'|'clashLoop'
 
 interface LoopSlot{
  id:string|null
@@ -17,6 +19,8 @@ interface LoopSlot{
  grit:GainNode|null
  filter:BiquadFilterNode
  panner:PannerNode
+ swayPhase?:number
+ swayAt?:number
 }
 
 interface Voice{
@@ -29,11 +33,13 @@ const SR=24000
 const TAU=Math.PI*2
 const LOOP_SECONDS=4
 const LOOP_LIMIT=16
+const CLASH_LIMIT=2
 const SHOT_LIMIT=32
 const FADE_SECONDS=.25
 
 const SOUNDS:readonly GiantSound[]=[
  'stage2','stage3','beat','throw','push','fizzle','sinkStart','boom',
+ 'clashHit','clashBreak',
 ]
 
 const LENGTH:Record<GiantSound,number>={
@@ -45,6 +51,8 @@ const LENGTH:Record<GiantSound,number>={
  fizzle:.4,
  sinkStart:.9,
  boom:4.5,
+ clashHit:.8,
+ clashBreak:1.3,
 }
 
 const LEVEL:Record<GiantSound,number>={
@@ -56,6 +64,8 @@ const LEVEL:Record<GiantSound,number>={
  fizzle:.35,
  sinkStart:.83,
  boom:1.1,
+ clashHit:.82,
+ clashBreak:.92,
 }
 
 function clamp(value:number,min:number,max:number):number{
@@ -175,7 +185,180 @@ function makeLoop(kind:LoopKind|'grit'):Float32Array<ArrayBuffer>{
  return out
 }
 
+/** 全成分を4秒周期にそろえた押し合いのうなり。 */
+function makeClashLoop():Float32Array<ArrayBuffer>{
+ const n=Math.round(LOOP_SECONDS*SR)
+ const white=new Float32Array(n)
+ const rnd=noise(seedOf('giant-loop-clash'))
+ for(let i=0;i<n;i++)white[i]=rnd()
+
+ const low=periodicLowpass(white,260)
+ const middle=periodicLowpass(white,650)
+ const high=periodicLowpass(white,1250)
+ const out=new Float32Array(n)
+
+ // 4秒で整数周期になり、位相が継ぎ目で戻る。
+ const step0=54.75/SR
+ const step1=55.25/SR
+ const step2=55.75/SR
+ let phase0=0
+ let phase1=.17
+ let phase2=.39
+
+ // 三角関数は初期化時だけ計算する。
+ const slowStep=TAU*.5/SR
+ const slowSin=Math.sin(slowStep)
+ const slowCos=Math.cos(slowStep)
+ let swaySin=0
+ let swayCos=1
+
+ for(let i=0;i<n;i++){
+  const x0=phase0*2-1
+  const x1=phase1*2-1
+  const x2=phase2*2-1
+
+  // 値と傾きが周期境界でそろう、丸めたのこぎり波。
+  const core=.68*(
+   x0*(1-x0*x0)+
+   x1*(1-x1*x1)+
+   x2*(1-x2*x2)
+  )*(.86+.14*swaySin)
+
+  // 約400Hzと900Hzの帯域をゆっくり行き来する。
+  const blend=.5+.5*swayCos
+  const lower=middle[i]!-low[i]!
+  const upper=high[i]!-middle[i]!
+  const friction=(lower+(upper-lower)*blend)*1.8
+  const mixed=core+friction
+  out[i]=.9*mixed/(1+Math.abs(mixed))
+
+  phase0+=step0
+  phase1+=step1
+  phase2+=step2
+  if(phase0>=1)phase0-=1
+  if(phase1>=1)phase1-=1
+  if(phase2>=1)phase2-=1
+
+  const nextSin=swaySin*slowCos+swayCos*slowSin
+  swayCos=swayCos*slowCos-swaySin*slowSin
+  swaySin=nextSin
+ }
+
+ return out
+}
+
+/** 衝突と決着の一発音。既存の一発音とは別に合成する。 */
+function makeClashShot(
+ kind:'clashHit'|'clashBreak',
+):Float32Array<ArrayBuffer>{
+ const length=LENGTH[kind]
+ const out=new Float32Array(Math.round(length*SR))
+ const rnd=noise(seedOf(`giant-shot-${kind}`))
+ const grainStarts=new Float32Array(16)
+ const grainLengths=new Float32Array(16)
+ const grainLevels=new Float32Array(16)
+
+ if(kind==='clashHit'){
+  for(let i=0;i<grainStarts.length;i++){
+   grainStarts[i]=i*.025+(rnd()+1)*.002
+   grainLengths[i]=.01+(rnd()+1)*.004
+   grainLevels[i]=.6+(rnd()+1)*.2
+  }
+ }
+
+ const aSparkLow=coefficient(2500)
+ const aSparkHigh=coefficient(8500)
+ let sparkLow=0
+ let sparkHigh=0
+ let airLow=0
+ let airHigh=0
+ let breath=0
+ let bassPhase=0
+ let ringPhase=0
+ let grain=0
+ let previousIn=0
+ let previousOut=0
+
+ for(let i=0;i<out.length;i++){
+  const t=i/SR
+  const w=rnd()
+  let s=0
+
+  if(kind==='clashHit'){
+   if(t<.5){
+    bassPhase+=TAU*(60-18*t/.5)/SR
+    s+=Math.sin(bassPhase)*1.4*
+     attack(t,.0015)*Math.exp(-t*6.5)*tail(t,.5,.08)
+   }
+
+   if(t<.4){
+    sparkLow+=(w-sparkLow)*aSparkLow
+    sparkHigh+=(w-sparkHigh)*aSparkHigh
+
+    while(
+     grain+1<grainStarts.length&&
+     t>=grainStarts[grain+1]!
+    )grain++
+
+    const age=t-grainStarts[grain]!
+    const duration=grainLengths[grain]!
+
+    if(age>=0&&age<duration){
+     const remaining=1-age/duration
+     const decay=1-t/.4
+     const envelope=
+      attack(age,.0004)*remaining*remaining*decay*decay
+
+     s+=(sparkHigh-sparkLow)*2.2*
+      grainLevels[grain]!*envelope
+    }
+   }
+
+   if(t<.3){
+    const center=2000-1400*t/.3
+    airLow+=(w-airLow)*coefficient(center*.6)
+    airHigh+=(w-airHigh)*coefficient(center*1.6)
+    s+=(airHigh-airLow)*2.1*
+     attack(t,.002)*Math.exp(-t*7)*tail(t,.3,.055)
+   }
+  }else{
+   if(t<.008){
+    s+=w*1.2*attack(t,.0002)*
+     Math.exp(-t*700)*tail(t,.008,.003)
+   }
+
+   if(t<.05){
+    ringPhase+=TAU*(4500-1000*t/.05)/SR
+    s+=Math.sin(ringPhase)*.65*
+     attack(t,.0003)*Math.exp(-t*70)*tail(t,.05,.012)
+   }
+
+   if(t<1.15){
+    const progress=clamp((t-.15)/1,0,1)
+    breath+=(w-breath)*coefficient(3000-2700*progress)
+    s+=breath*1.9*attack(t,.15)*tail(t,1.15,1)
+   }
+
+   if(t<.9){
+    bassPhase+=TAU*(35+15*Math.exp(-t*5))/SR
+    s+=Math.sin(bassPhase)*1.35*
+     attack(t,.003)*Math.exp(-t*3.4)*tail(t,.9,.12)
+   }
+  }
+
+  // 直流成分と末尾のクリックを抑える。
+  const clean=s-previousIn+.9979*previousOut
+  previousIn=s
+  previousOut=clean
+  out[i]=Math.tanh(clean*.95)*.94*tail(t,length,.025)
+ }
+
+ return out
+}
+
 function makeShot(kind:GiantSound):Float32Array<ArrayBuffer>{
+ if(kind==='clashHit'||kind==='clashBreak')return makeClashShot(kind)
+
  const length=LENGTH[kind]
  const out=new Float32Array(Math.round(length*SR))
  const rnd=noise(seedOf(`giant-shot-${kind}`))
@@ -358,6 +541,7 @@ export class GiantAudio{
  private voices=new Set<Voice>()
  private charges:LoopSlot[]=[]
  private rolls:LoopSlot[]=[]
+ private clashes:LoopSlot[]=[]
  private ear=new Vector3()
  private fwd=new Vector3()
  private up=new Vector3()
@@ -400,10 +584,14 @@ export class GiantAudio{
     this.storeBuffer(c,'chargeLoop',makeLoop('charge'))
     this.storeBuffer(c,'rollLoop',makeLoop('roll'))
     this.storeBuffer(c,'gritLoop',makeLoop('grit'))
+    this.storeBuffer(c,'clashLoop',makeClashLoop())
 
     for(let i=0;i<LOOP_LIMIT;i++){
      this.charges.push(this.makeSlot(c,master,'charge',i))
      this.rolls.push(this.makeSlot(c,master,'roll',i))
+    }
+    for(let i=0;i<CLASH_LIMIT;i++){
+     this.clashes.push(this.makeClashSlot(c,master,i))
     }
 
     this.synthMs=nowMs()-started
@@ -463,6 +651,7 @@ export class GiantAudio{
 
   this.beginSlots(this.charges,c.currentTime)
   this.beginSlots(this.rolls,c.currentTime)
+  this.beginSlots(this.clashes,c.currentTime)
  }
 
  /** 溜めている人に対応するループを更新する。 */
@@ -513,6 +702,52 @@ export class GiantAudio{
   target(slot.sources[1]!.playbackRate,.9+.18*moving,t,.08)
 
   if(slot.grit)target(slot.grit.gain,Math.min(1,depth*.95+push*.55),t,.055)
+ }
+
+ /**
+  * 押し合い中、毎フレーム呼ぶ。未使用になると0.25秒で消える。
+  * id：押し合いのID。pos：衝突点。
+  * strain 0..1：両方の力の合計/12。
+  * tension 0..1：決着への近さ。vel：線上の速度、-5〜5m/s。
+  */
+ clash(id:string,pos:Vec,strain:number,tension:number,vel:number):void{
+  const c=this.ctx
+  if(!c||c.state!=='running')return
+
+  const t=c.currentTime
+  const slot=this.claim(this.clashes,id,t)
+  if(!slot)return
+
+  const strength=clamp(strain,0,1)
+  const edge=clamp(tension,0,1)
+  const moving=Math.abs(clamp(vel,-5,5))/5
+  const elapsed=clamp(t-(slot.swayAt??t),0,.1)
+
+  // 速度が変わっても、うねりの位相を飛ばさない。
+  const phase=(
+   (slot.swayPhase??0)+TAU*(.35+1.65*moving)*elapsed
+  )%TAU
+  slot.swayPhase=phase
+  slot.swayAt=t
+
+  const baseRate=.85+.3*edge+.03*Math.sin(TAU*.5*t)
+  const motionRate=1+.04*moving*Math.sin(phase)
+
+  position(pos,this.point)
+  movePanner(slot.panner,this.point,t)
+  target(slot.gain.gain,(.06+.24*strength)*(1+.3*edge),t)
+  target(slot.filter.frequency,220+900*strength+700*edge,t,.07)
+  target(slot.sources[0]!.playbackRate,baseRate*motionRate,t,.08)
+  target(slot.sources[1]!.playbackRate,.9+.15*strength+.25*edge,t,.08)
+
+  if(slot.grit){
+   target(
+    slot.grit.gain,
+    clamp(.15+.5*strength+.6*edge,0,1),
+    t,
+    .055,
+   )
+  }
  }
 
  /** 一発の音。遅延待ちを含めて最大32音まで。 */
@@ -597,11 +832,13 @@ export class GiantAudio{
 
   this.endSlots(this.charges,c.currentTime)
   this.endSlots(this.rolls,c.currentTime)
+  this.endSlots(this.clashes,c.currentTime)
  }
 
  report():Record<string,unknown>{
   let chargeLoops=0
   let rollLoops=0
+  let clashLoops=0
   let fadingLoops=0
 
   for(const slot of this.charges){
@@ -616,16 +853,23 @@ export class GiantAudio{
     if(slot.fading)fadingLoops++
    }
   }
+  for(const slot of this.clashes){
+   if(slot.id!==null){
+    clashLoops++
+    if(slot.fading)fadingLoops++
+   }
+  }
 
   return{
    unlocked:this.ctx?.state==='running',
    buffers:this.buffers.size,
    live:this.voices.size,
-   loops:chargeLoops+rollLoops,
+   loops:chargeLoops+rollLoops+clashLoops,
    chargeLoops,
    rollLoops,
+   clashLoops,
    fadingLoops,
-   loopCapacity:{charge:LOOP_LIMIT,roll:LOOP_LIMIT},
+   loopCapacity:{charge:LOOP_LIMIT,roll:LOOP_LIMIT,clash:CLASH_LIMIT},
    synthMs:this.synthMs,
    state:this.ctx?.state??'unavailable',
    lastError:this.lastError,
@@ -645,8 +889,10 @@ export class GiantAudio{
 
   this.disposeSlots(this.charges)
   this.disposeSlots(this.rolls)
+  this.disposeSlots(this.clashes)
   this.charges=[]
   this.rolls=[]
+  this.clashes=[]
 
   disconnect(this.master)
   disconnect(this.compressor)
@@ -742,6 +988,67 @@ export class GiantAudio{
   // 同じバッファの位相が全員で重なることを避ける。
   const offset=((index*.61803398875)%1)*LOOP_SECONDS
   const startAt=c.currentTime
+  for(const current of sources)current.start(startAt,offset)
+
+  return slot
+ }
+
+ /** 押し合い用の2音源もunlock内で作る。 */
+ private makeClashSlot(
+  c:AudioContext,
+  master:GainNode,
+  index:number,
+ ):LoopSlot{
+  const buffer=this.buffers.get('clashLoop')
+  const gritBuffer=this.buffers.get('gritLoop')
+  if(!buffer||!gritBuffer)throw new Error('合成バッファがありません')
+
+  const source=c.createBufferSource()
+  const sparks=c.createBufferSource()
+  const filter=c.createBiquadFilter()
+  const gain=c.createGain()
+  const grit=c.createGain()
+  const panner=this.makePanner(c)
+  const sources=[source,sparks]
+
+  source.buffer=buffer
+  source.loop=true
+  source.loopStart=0
+  source.loopEnd=buffer.duration
+  source.playbackRate.value=.85
+
+  sparks.buffer=gritBuffer
+  sparks.loop=true
+  sparks.loopStart=0
+  sparks.loopEnd=gritBuffer.duration
+  sparks.playbackRate.value=.9
+
+  filter.type='lowpass'
+  filter.frequency.value=220
+  filter.Q.value=.65
+  gain.gain.value=0
+  grit.gain.value=0
+
+  source.connect(filter)
+  sparks.connect(grit).connect(filter)
+  filter.connect(gain).connect(panner).connect(master)
+
+  const startAt=c.currentTime
+  const slot:LoopSlot={
+   id:null,
+   seen:false,
+   fading:false,
+   releaseAt:0,
+   sources,
+   gain,
+   grit,
+   filter,
+   panner,
+   swayPhase:index*Math.PI,
+   swayAt:startAt,
+  }
+
+  const offset=((index*.61803398875)%1)*LOOP_SECONDS
   for(const current of sources)current.start(startAt,offset)
 
   return slot

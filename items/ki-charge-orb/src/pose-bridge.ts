@@ -2,7 +2,7 @@ import {Quaternion,Vector3,type Camera,type Object3D,type Scene,type Skeleton,ty
 import type {PoseClock} from './orb/timeline.mjs'
 import {CHARGE_FULL_S,GATHER_S,RECOVER_S,beamDuration} from './orb/timeline.mjs'
 import {captureBones,prepareRig,restoreBones,type PreparedRig} from './pose-lib/vendor/render-pose.mjs'
-import {selectActorRig,type ActorRigSelection} from './pose-lib/adapters/xrift.mjs'
+import {rigScope,selectActorRig,type ActorRigSelection} from './pose-lib/adapters/xrift.mjs'
 import {authoringRig} from './pose-lib/authoring/rig.mjs'
 import {applyAuthoredPose} from './pose-lib/authoring/solve.mjs'
 import {sampleAction} from './pose-lib/authoring/clip.mjs'
@@ -69,7 +69,11 @@ function report(actor:PoseActor,selection:ActorRigSelection){
  if(selection.status==='ready'){
   const how=selection.roles?.method==='names'?'bone names':`${selection.roles?.method}${selection.roles?.dialect?` (${selection.roles.dialect})`:''}`
   console.info(`[ki-charge-orb] ${who}: posing (skeleton read by ${how})`)
- }else if(selection.status==='unsupported')console.warn(`[ki-charge-orb] ${who}: not posed, the skeleton could not be read safely: ${selection.diagnosis?.reason}`,selection.diagnosis)
+ }else if(selection.status==='unsupported'){
+  // JSON so a pasted console line carries the details (a logged object shows only as "Object" when copied).
+  const d=selection.diagnosis as Record<string,unknown>|null|undefined
+  console.warn(`[ki-charge-orb] ${who}: not posed, the skeleton could not be read safely: ${d?.reason} ${JSON.stringify({conflicts:d?.conflicts,mesh:d?.mesh,bones:d?.bones,missingByName:d?.missingByName,inferred:d?.inferred,boneNames:d?.boneNames})}`)
+ }
  else console.debug(`[ki-charge-orb] ${who}: not posed yet (${selection.status})`,selection.diagnosis??'')
 }
 
@@ -89,6 +93,8 @@ interface Entry{
  hipYaw:number|null;hipAt:number
  /** The last solved pose (bone locals) and when it was solved; reapplied between solves. */
  posed:ReturnType<typeof captureBones>|null;solvedAt:number;solves:number;reused:number
+ /** The pose check line was written for this charge (one per charge). */
+ checked:boolean
 }
 
 /** The item's clock → the clip's clock (the clip's enter/hold are stretched to the item's gather/charge). */
@@ -154,6 +160,31 @@ export function createPoseBridge(scene:Scene,now:()=>number=realNow):PoseBridge{
   // Near avatars always count (mirrors, wide VR views, their arms reaching into view).
   return d>CULL_NEAR_M&&tmp.dot(camDir)<d*CULL_COS
  }
+ /**
+  * One console line per charge and avatar (first full-weight solve): did the bones move, and do the meshes
+  * that are drawn use those bones? For avatars that are found (their ki colour works) but show no pose.
+  */
+ const handBefore=new Vector3(),handAfter=new Vector3()
+ const b0=(e:Entry)=>{e.found?.rig.bones.rightHand?.getWorldPosition(handBefore)}
+ const poseCheck=(e:Entry,frameWeight:number,error:string|null)=>{
+  if(!e.found)return
+  const rig=e.found.rig,b=rig.bones,scopeRoot=rigScope(rig as never) as Object3D
+  const shown=(o:Object3D)=>{for(let n:Object3D|null=o;n;n=n.parent)if(!n.visible)return false;return true}
+  const meshes:object[]=[]
+  scopeRoot.traverse(o=>{const m=o as SkinnedMesh;if(!m.isSkinnedMesh)return
+   const bones=m.skeleton?.bones??[]
+   meshes.push({name:m.name,shown:shown(m),layers:m.layers.mask,same:m.skeleton===rig.skeleton,hipsBone:bones.includes(b.hips as never),bones:bones.length,bindMode:m.bindMode})})
+  // Other skinned copies of a skeleton with the same hips name near these feet (a host clone would be one).
+  let copies=0;const hipsName=b.hips.name
+  scene.traverse(o=>{const m=o as SkinnedMesh;if(!m.isSkinnedMesh||!m.skeleton)return;const h=m.skeleton.bones.find(x=>x.name===hipsName);if(!h||h===b.hips)return;h.getWorldPosition(tmp);if(Math.hypot(tmp.x-e.actor.feet.x,tmp.z-e.actor.feet.z)<1.5)copies++})
+  b.hips.getWorldPosition(tmp)
+  const l=e.last
+  const line={who:e.actor.isLocal?'you':e.userId,rig:rig.mesh?.name||b.hips.name,read:e.selection?.roles?.method??null,bones:rig.skeleton.bones.length,scope:scopeRoot.name||scopeRoot.type,
+   hipsUp:+(tmp.y-e.actor.feet.y).toFixed(3),eye:+e.actor.eyeHeight.toFixed(2),weight:+frameWeight.toFixed(2),handMoveMm:Math.round(handAfter.distanceTo(handBefore)*1000),
+   skinPushMm:l?Math.round((l as {skinPushMm?:number}).skinPushMm??0):null,pairShiftMm:l?Math.round(l.pairShiftMm):null,
+   reachMm:l?Object.fromEntries(Object.entries(l.arms).map(([k,a])=>[k,a?Math.round(a.reachErrorMm):null])):null,error,meshes,copies}
+  console.info('[ki-charge-orb] pose check',JSON.stringify(line))
+ }
  const solver={
   apply(camera?:Camera){
    const t=now()
@@ -180,6 +211,8 @@ export function createPoseBridge(scene:Scene,now:()=>number=realNow):PoseBridge{
     frame.weight=frame.weight*fade
     // The snapshot buffer is reused frame to frame (no garbage).
     e.snapshot=e.buffer=captureBones(e.found.rig.skeleton,e.buffer)
+    const checking=!e.checked&&frame.weight>.5
+    if(checking)b0(e)
     try{
      const yaw=e.heading??e.actor.yaw
      e.last=applyAuthoredPose(e.found.rig,frame,{heading:yaw+Math.PI,origin:e.actor.feet,groundY:e.actor.feet.y,headMode:'host',headLook:e.look??undefined,headYawLimitDeg:HEAD_YAW_LIMIT_DEG,state:e.state,metrics:false})
@@ -195,7 +228,9 @@ export function createPoseBridge(scene:Scene,now:()=>number=realNow):PoseBridge{
       if(frame.phase!=='gather'&&frame.phase!=='charge'&&frame.phase!=='charged')e.center.addScaledVector(e.palm,.07)
       e.valid=true
      }
-    }catch(error){e.error=String(error);e.posed=null;restoreBones(e.snapshot);e.snapshot=null;for(const s of e.found.related)s.update()}
+     if(checking){e.found.rig.bones.rightHand?.getWorldPosition(handAfter);e.checked=true;poseCheck(e,frame.weight,null)}
+    }catch(error){e.error=String(error);e.posed=null;restoreBones(e.snapshot);e.snapshot=null;for(const s of e.found.related)s.update()
+     if(!e.checked){e.checked=true;handAfter.copy(handBefore);poseCheck(e,frame.weight,e.error)}}
    }
   },
   restore(){for(const e of users.values())if(e.snapshot){restoreBones(e.snapshot);e.snapshot=null;if(e.found)for(const s of e.found.related)s.update()}},
@@ -213,7 +248,7 @@ export function createPoseBridge(scene:Scene,now:()=>number=realNow):PoseBridge{
  }
  const entryFor=(actor:PoseActor)=>{
   let e=users.get(actor.userId)
-  if(!e){e={userId:actor.userId,found:null,scannedAt:-Infinity,clock:null,clockAt:0,actor:{...actor,feet:actor.feet.clone()},heading:null,look:null,releasedAt:null,fadeFrom:1,state:{},last:null,center:new Vector3(),palm:new Vector3(),valid:false,culled:0,snapshot:null,buffer:null,error:null,note:'',selection:null,hipYaw:null,hipAt:-Infinity,posed:null,solvedAt:-Infinity,solves:0,reused:0};users.set(actor.userId,e)}
+  if(!e){e={userId:actor.userId,found:null,scannedAt:-Infinity,clock:null,clockAt:0,actor:{...actor,feet:actor.feet.clone()},heading:null,look:null,releasedAt:null,fadeFrom:1,state:{},last:null,center:new Vector3(),palm:new Vector3(),valid:false,culled:0,snapshot:null,buffer:null,error:null,note:'',selection:null,hipYaw:null,hipAt:-Infinity,posed:null,solvedAt:-Infinity,solves:0,reused:0,checked:false};users.set(actor.userId,e)}
   return e
  }
  const api:PoseBridge&{debug():unknown}={
@@ -224,7 +259,7 @@ export function createPoseBridge(scene:Scene,now:()=>number=realNow):PoseBridge{
    e.heading=typeof bodyYaw==='number'&&Number.isFinite(bodyYaw)?bodyYaw:null
    if(look&&look.weight>0&&look.dir.length===3&&[0,1,2].every(i=>Number.isFinite(look.dir[i]))){e.look??={dir:new Vector3(),weight:0};e.look.dir.set(look.dir[0],look.dir[1],look.dir[2]);e.look.weight=look.weight}
    else e.look=null
-   if(e.releasedAt!=null&&clock.phase==='gather'){e.releasedAt=null;e.state={};e.posed=null} // a new charge
+   if(e.releasedAt!=null&&clock.phase==='gather'){e.releasedAt=null;e.state={};e.posed=null;e.checked=false} // a new charge
    e.clock={...clock};e.clockAt=t
    track(e,actor,t)
   },

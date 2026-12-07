@@ -181,6 +181,12 @@ export function createFlight({origin,target,k=1,e=2,hit,radius,groundY,t0}){
  return {t:t0,t0,origin:[...origin],pos:[...origin],len,e,k:clamp(k,0,1),u:0,went:0,
   speed:launchSpeed(radius),radius,groundY,target:[...target],hit:hit?[...hit]:[target[0],groundY,target[2]],
   pressing:false,pressAt:-Infinity,queue:[],boomAt:null,boomPos:null,sink:0,
+  // 光線に止められている（C1）：holds は届いた合図の列、heldBy は止めた光線の持ち主、contact は光線が玉に入る点
+  holds:[],held:false,heldBy:'',heldAt:-Infinity,heldFor:0,contact:null,
+  // 押し合い（C2）：tugTo は持ち主から届いた玉の中心（他の画面はそこへ寄せる）、off は放されたときの通り道からのずれ
+  tugTo:null,off:[0,0,0],
+  // 決着（C3）：result は 'ball'（玉の勝ち）|'beam'（光線の勝ち）|'draw'、rush は勝負のあと爆発する所まで飛ぶ動き
+  result:'',resultAt:null,rush:null,boomScale:1,
  }
 }
 /** 押しこみの始め（on=true、押している間はくり返し届く）と終わり（on=false）。 */
@@ -194,6 +200,60 @@ export function forceBoom(f,t,pos){
  if(f.boomAt!=null&&f.boomAt<=t)return
  f.boomAt=Math.max(f.t0,t);f.boomPos=[...pos]
 }
+/** 止められていられる長さの上限（s）。玉の持ち主がこれで引き分けにする（C5：かめはめは同士の押し合いと同じ 6 秒）。 */
+export const HOLD_MAX_S=6
+/** 持ち主の決着の合図が届かない画面は、上限からさらにこれだけ待って自分で引き分けにする（s）。 */
+export const HOLD_SLACK_S=1
+/**
+ * 光線に止められる（on=true）／放される（on=false）。止めた本人の画面が決めて送る（by：光線の持ち主、
+ * u：止まった所の進み、at：光線が玉に入る点、pos：止まった所の玉の中心）。他の画面の玉もそこへそろえる。
+ */
+export function holdFlight(f,t,on,{by='',u=null,at=null,pos=null}={}){
+ if(f.boomAt!=null||f.result)return false
+ f.holds.push({t:Math.max(t,f.t),on:!!on,by:String(by??''),u:Number.isFinite(u)?u:null,at:at?[...at]:null,pos:pos?[...pos]:null})
+ return true
+}
+/** 勝った玉が撃った人の手元へ飛びこむ速さ／負けた玉が光線に飛ばされる速さ（m/s）。 */
+export const RUSH_BALL_MPS=16,RUSH_BLOWN_MPS=30
+/** 引き分けの爆発の大きさ（ふつうの爆発の何倍）。 */
+export const DRAW_BOOM_SCALE=1.5
+/**
+ * 押し合いの決着（C3、玉の持ち主が決めて送る）。r：'ball'（玉が押し勝った：to＝撃った人の手元へ飛びこんで爆発）
+ * |'beam'（光線が押し勝った：to＝光線の先へ飛ばされて爆発）|'draw'（その場で大爆発）。pos：決着のときの玉の中心。
+ */
+export function endFlight(f,t,{r,pos=null,to=null}){
+ if(f.boomAt!=null||f.result||!['ball','beam','draw'].includes(r))return false
+ f.holds.push({t:Math.max(t,f.t),end:r,pos:pos?[...pos]:null,to:to?[...to]:null})
+ return true
+}
+/** 押し合いで動かされた玉が、放されてから通り道へ戻る速さ（s）。 */
+export const OFFSET_TAU=.6
+/** 押し合いの最中に持ち主から届いた玉の中心（他の画面の玉はそこへ寄る）。 */
+export function tugFlight(f,pos){if(f.held&&f.boomAt==null)f.tugTo=[...pos]}
+function applyHold(f,h){
+ if(f.result)return
+ if(h.end){
+  f.held=false;f.result=h.end;f.resultAt=h.t;f.tugTo=null;f.speed=0
+  if(h.pos){f.pos[0]=h.pos[0];f.pos[1]=h.pos[1];f.pos[2]=h.pos[2]}
+  f.off[0]=f.off[1]=f.off[2]=0
+  if(h.end==='draw'||!h.to){f.boomAt=h.t;f.boomPos=[...f.pos];f.boomScale=h.end==='draw'?DRAW_BOOM_SCALE:1;return}
+  const d=Math.hypot(h.to[0]-f.pos[0],h.to[1]-f.pos[1],h.to[2]-f.pos[2])
+  f.rush={from:[...f.pos],to:[...h.to],t:h.t,dur:Math.max(.05,d/(h.end==='ball'?RUSH_BALL_MPS:RUSH_BLOWN_MPS))}
+  return
+ }
+ if(h.on){
+  f.held=true;f.heldBy=h.by;f.heldAt=h.t;f.contact=h.at;f.speed=0
+  if(h.u!=null){f.u=clamp(h.u,0,Math.max(0,f.k-1e-6));f.went=f.u*f.len;pathAt(f.origin,f.target,f.u,f.pos,f.e)}
+  // 止まった所の玉の中心（通り道からずれていてもその場で）
+  if(h.pos){f.pos[0]=h.pos[0];f.pos[1]=h.pos[1];f.pos[2]=h.pos[2]}
+  f.off[0]=f.off[1]=f.off[2]=0
+ }else if(f.held){
+  f.held=false;f.heldBy='';f.contact=null;f.speed=cruiseSpeed(f.radius);f.tugTo=null
+  // 押し合いで動いた分は、通り道からのずれとして残し、少しずつ戻す
+  const p=pathAt(f.origin,f.target,f.u,[0,0,0],f.e)
+  f.off[0]=f.pos[0]-p[0];f.off[1]=f.pos[1]-p[1];f.off[2]=f.pos[2]-p[2]
+ }
+}
 /** 時刻 t まで動かす（何度呼んでもよい、時間は前へだけ進む）。 */
 export function advanceFlight(f,t){
  if(f.boomAt!=null)return f
@@ -203,18 +263,36 @@ export function advanceFlight(f,t){
   const dt=Math.min(STEP,t-f.t)
   while(f.queue.length&&f.queue[0].t<=f.t+dt){const p=f.queue.shift();f.pressing=p.on;f.pressAt=p.t}
   if(f.pressing&&f.t-f.pressAt>PRESS_STALE_S)f.pressing=false
-  if(f.t>=f.t0){
+  while(f.holds.length&&f.holds[0].t<=f.t+dt)applyHold(f,f.holds.shift())
+  // 持ち主の決着が届かなければ、少し待って引き分け
+  if(f.held&&f.t-f.heldAt>=HOLD_MAX_S+HOLD_SLACK_S)applyHold(f,{t:f.t,end:'draw'})
+  if(f.boomAt!=null)break
+  if(f.rush){
+   const R=f.rush,k=clamp((f.t+dt-R.t)/R.dur,0,1)
+   for(let i=0;i<3;i++)f.pos[i]=R.from[i]+(R.to[i]-R.from[i])*k
+   if(k>=1){f.boomAt=f.t+dt;f.boomPos=[...R.to]}
+  }
+  else if(f.held){
+   f.heldFor+=dt
+   if(f.tugTo){const k=Math.min(1,dt/.12);for(let i=0;i<3;i++)f.pos[i]+=(f.tugTo[i]-f.pos[i])*k}
+  }
+  else if(f.t>=f.t0){
    if(f.pressing)f.speed=Math.min(vmax,f.speed+acc*dt)
    else if(f.speed>cruise)f.speed=cruise+(f.speed-cruise)*Math.exp(-dt/DECAY_TAU)
    f.went+=f.speed*dt
    f.u=Math.min(f.k,f.went/f.len)
    pathAt(f.origin,f.target,f.u,f.pos,f.e)
+   if(f.off[0]||f.off[1]||f.off[2]){
+    const k=Math.exp(-dt/OFFSET_TAU)
+    for(let i=0;i<3;i++){f.off[i]=Math.abs(f.off[i])<1e-4?0:f.off[i]*k;f.pos[i]+=f.off[i]}
+   }
   }
   f.t+=dt
   // 下の端が地面に近づくほど白熱（見た目だけ）
   f.sink=clamp(1-(f.pos[1]-r-f.groundY)/Math.max(1,r),0,1)*clamp(f.u/Math.max(1e-6,f.k)*3-2,0,1)
-  if(f.u>=f.k-1e-9){f.boomAt=f.t;f.boomPos=[...f.hit]}
-  else if(f.t-f.t0>=MAX_FLIGHT_S){f.boomAt=f.t;f.boomPos=[...f.pos]}
+  if(f.boomAt!=null){/* 決着の爆発 */}
+  else if(f.u>=f.k-1e-9){f.boomAt=f.t;f.boomPos=[...f.hit]}
+  else if(f.t-f.t0-f.heldFor>=MAX_FLIGHT_S){f.boomAt=f.t;f.boomPos=[...f.pos]}
  }
  return f
 }

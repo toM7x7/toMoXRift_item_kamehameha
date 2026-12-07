@@ -59,9 +59,10 @@ export function selectRiderRigWithInference({scene,rigs,occupantId,localUserId,s
  * user's feet. Name lookup first; only when no name-readable rig qualifies are roles inferred (bone-name dialects +
  * skeleton shape) for the unreadable skeletons there. A refusal says why in `diagnosis` (for a console line the
  * user can copy), and never falls back to guessing.
- * feet: the user's foot point (world). radius: horizontal hips distance (m). hipsAbove: [min,max] hips height above the feet (m).
+ * feet: the user's foot point (world). radius: horizontal hips distance (m). hipsAbove: [min,max] hips height above the feet (m);
+ * the floor is low (5 cm) because mascot avatars stand with their hips about 15 cm up, and the host's idle may dip them.
  */
-export function selectActorRig({scene,userId,isLocal,feet,rigs=inspectHumanoidRigs(scene),exclude=()=>false,radius=1.2,hipsAbove=[.15,2.6],infer=true}){
+export function selectActorRig({scene,userId,isLocal,feet,rigs=inspectHumanoidRigs(scene),exclude=()=>false,radius=1.2,hipsAbove=[.05,2.6],infer=true}){
   const empty={rig:null,relatedSkeletons:[],roles:null,inference:null,diagnosis:null}
   const scopes=remotePlayerScopes(scene)
   let scope=null

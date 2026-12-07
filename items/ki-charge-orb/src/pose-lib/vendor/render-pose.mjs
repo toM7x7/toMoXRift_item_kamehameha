@@ -17,6 +17,30 @@ export function roleOf(name){
   }
   return role
 }
+/**
+ * Nodes that move nothing can be dropped from a skin's joint list (an optimizer keeps only weighted joints), while the
+ * node itself stays in the hierarchy: a mascot whose hands carry no mesh loses LeftHand/RightHand from the skeleton.
+ * Only the hand roles are looked up this way, and only as the single node of that name under the matching lower arm
+ * (fingers come along so a snapshot covers them). Nothing else changes: the skeleton, its joints and its skin stay as they are.
+ */
+const offSkeleton=new WeakMap()
+const OFF_SKELETON_ROLES={leftHand:'leftLowerArm',rightHand:'rightLowerArm'}
+function offSkeletonRoles(skeleton,missing){
+  if(!missing.every(role=>role in OFF_SKELETON_ROLES))return null
+  const joints=new Set(skeleton.bones),bones={},extras=[]
+  for(const role of missing){
+    const arm=skeleton.bones.find(b=>roleOf(b.name)===OFF_SKELETON_ROLES[role]);if(!arm)return null
+    const hits=[];arm.traverse(o=>{if(o!==arm&&!joints.has(o)&&!o.isMesh&&!o.isLine&&!o.isPoints&&roleOf(o.name)===role)hits.push(o)})
+    if(hits.length!==1)return null
+    // Only a direct chain of non-joint nodes between the lower arm and the hand: a hand hung under some joint further down is not this one.
+    for(let p=hits[0].parent;p!==arm;p=p.parent)if(!p||joints.has(p))return null
+    bones[role]=hits[0]
+    hits[0].traverse(o=>{if(!joints.has(o)&&!o.isMesh&&!o.isLine&&!o.isPoints)extras.push(o)})
+  }
+  return {bones,extras}
+}
+/** Nodes a rig uses that are not joints of its skeleton (see offSkeletonRoles); empty for ordinary skeletons. */
+export function offSkeletonBones(skeleton){return offSkeleton.get(skeleton)??[]}
 export function inspectHumanoidRigs(scene){
   const groups=new Map()
   scene.traverse(object=>{
@@ -26,14 +50,18 @@ export function inspectHumanoidRigs(scene){
     // Never let an appended _sub joint overwrite the actual human joint.
     // Equally ranked aliases are ambiguous and therefore unsupported.
     for(const [role,candidate] of candidates)if(candidate.bones.length===1)bones[role]=candidate.bones[0]
-    const missing=required.filter(role=>!bones[role])
+    let missing=required.filter(role=>!bones[role])
+    if(missing.length&&missing.length<=4){
+      const found=offSkeletonRoles(object.skeleton,missing)
+      if(found){Object.assign(bones,found.bones);missing=required.filter(role=>!bones[role]);if(!missing.length)offSkeleton.set(object.skeleton,found.extras)}
+    }
     groups.set(object.skeleton,{mesh:object,skeleton:object.skeleton,bones,missing,supported:missing.length===0})
   })
   return [...groups.values()]
 }
 /** Every bone's local transform. `reuse`: an earlier snapshot of the same skeleton to overwrite instead of allocating one per frame. */
 export function captureBones(skeleton,reuse=null){
-  const bones=skeleton.bones
+  const extras=offSkeleton.get(skeleton),bones=extras?.length?[...skeleton.bones,...extras]:skeleton.bones
   if(reuse&&reuse.length===bones.length){
     let i=0
     for(;i<bones.length;i++){const s=reuse[i],bone=bones[i];if(s.bone!==bone)break;s.position.copy(bone.position);s.quaternion.copy(bone.quaternion);s.scale.copy(bone.scale)}
@@ -82,6 +110,14 @@ function bendArm(upper,lower,hand,target,pole){
 export function prepareRig(rig){
   if(!rig.supported)throw Error('Unsupported bone names: '+rig.missing.join(', '))
   const restWorld=new Map(rig.skeleton.bones.map((bone,index)=>[bone,rig.skeleton.boneInverses[index].clone().invert()]))
+  // A hand that is not a joint (see offSkeletonRoles) rests where its parent rests, at its own local transform.
+  for(const node of offSkeletonBones(rig.skeleton)){
+    let parent=node.parent;const chain=[]
+    while(parent&&!restWorld.has(parent)){chain.unshift(parent);parent=parent.parent}
+    if(!parent)throw Error('Off-skeleton node without a jointed ancestor: '+node.name)
+    let world=restWorld.get(parent)
+    for(const link of [...chain,node]){link.updateMatrix();world=world.clone().multiply(link.matrix);restWorld.set(link,world)}
+  }
   const restLocal=new Map()
   for(const [bone,matrix] of restWorld){const local=matrix.clone(),parent=restWorld.get(bone.parent);if(parent)local.premultiply(parent.clone().invert());const p=new Vector3(),q=new Quaternion(),s=new Vector3();local.decompose(p,q,s);restLocal.set(bone,{position:p,quaternion:q,scale:s})}
   const pos=role=>new Vector3().setFromMatrixPosition(restWorld.get(rig.bones[role]))

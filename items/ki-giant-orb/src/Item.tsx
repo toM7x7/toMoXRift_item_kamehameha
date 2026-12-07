@@ -6,16 +6,19 @@ import {avatarPoint,validVec,vrHandsWorld} from './orb/anchors.mjs'
 import {createOrbClock} from './orb/clock.mjs'
 import {HOLD_REFRESH_S,createHolderBook} from './orb/holder.mjs'
 import {createGiantBook} from './giant/book.mjs'
-import {channelFor,createRateGate,grabIdFor,interactIdFor,makeHold,readEvent} from './giant/channel.mjs'
+import {channelFor,createRateGate,grabIdFor,interactIdFor,makeEnd,makeGo,makeHold,makeStop,makeTug,readEvent} from './giant/channel.mjs'
+import {ballForce,beamEntry,beamForceOf,judgeEnd,judgeHold,tugEdges,tugStep} from './giant/clash.mjs'
 import {createGiantController} from './giant/controller.mjs'
 import {BEAT_S,BOOM_S,FULL_S,STAGE_UP_AT,beatOf,boomRadius,heatOf,liftOf,radiusOf,sizeOf,stageOf} from './giant/rules.mjs'
 import {createGiantBridge,type GiantBridge,type PoseActor} from './giant-bridge'
 import {createGiantVfx,type BallLook,type GiantVfx} from './vfx/giant-vfx'
 import {createPressVfx,type PressVfx} from './vfx/press-vfx'
 import {createEarthVfx,type EarthVfx} from './vfx/earth-vfx'
+import {createClashVfx,type ClashLook,type ClashVfx} from './vfx/clash-vfx'
 import {GiantAudio} from './audio/giant-audio'
 import {createWorldRay} from './giant/world-ray'
 import {PhysicsRayProbe,type PhysicsRay} from './giant/physics-ray'
+import {dropKi,kiLinkOf,readKi,wallNow,writeKi} from './link/ki-link.mjs'
 
 export interface ItemProps{position?:[number,number,number];rotation?:[number,number,number];scale?:number}
 
@@ -31,6 +34,8 @@ const HOLD_FLAME_R=.05
 /** 玉の下の端を指先にどれだけ食いこませるか（半径の割合）。 */
 const TIP_SINK=.08
 const BURST_S=.6
+/** C4：押し合いの見た目。玉の色（紫）、光線の色相が無いときの色相、決着の弾けの長さ、止められた玉の震え（押しこみと同じ物差し）。 */
+const CLASH_BALL_COLOR=new Color(.62,.32,1),CLASH_DEFAULT_HUE=195,CLASH_BREAK_S=1.2,CLASH_STRAIN=.45
 /** 狙いの地面を測るとき、目の高さからこれだけ上から下へ測る（m）。 */
 const GROUND_PROBE_UP_M=40
 /** 押しこみの入り・抜け（s）、玉の震え（半径の割合）、VR の振動の間隔（s）。 */
@@ -75,7 +80,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const latest=useRef({users,events,localId,preview,viewpoint,channel:ids.channel})
  latest.current={users,events,localId,preview,viewpoint,channel:ids.channel}
  const world=useRef<Group>(null),root=useRef<Group>(null)
- const bridgeRef=useRef<GiantBridge|null>(null),vfxRef=useRef<GiantVfx|null>(null),pressRef=useRef<PressVfx|null>(null),earthRef=useRef<EarthVfx|null>(null),quality=useRef(-1),audioRef=useRef<GiantAudio|null>(null)
+ const bridgeRef=useRef<GiantBridge|null>(null),vfxRef=useRef<GiantVfx|null>(null),pressRef=useRef<PressVfx|null>(null),earthRef=useRef<EarthVfx|null>(null),clashRef=useRef<ClashVfx|null>(null),quality=useRef(-1),audioRef=useRef<GiantAudio|null>(null)
  const stats=useRef({sent:0,received:0,rejected:0})
  const aimOverride=useRef<Vector3|null>(null)
  const [busy,setBusy]=useState(false),busyRef=useRef(false)
@@ -96,7 +101,16 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   holding:new Set<string>(),
   /** 放った瞬間の玉の中心（他の人は合図の origin、自分は手元で決めた位置）。 */
   origins:new WeakMap<object,Vector3>(),
+  /** ki-link に書く 1 件（使い回す）と、このフレームに書いた id。 */
+  kiRec:{id:'',item:'ki-giant-orb',kind:'ball',owner:'',placement:'',shot:'',phase:'',pos:[0,0,0],dir:[0,0,0],len:0,radius:0,speed:0,power:0,push:0,live:true,hue:null} as Record<string,any>,
+  kiIds:new Set<string>(),kiBeams:[] as any[],
+  /** 玉ごとの、止めた光線を見失った時刻（judgeHold の覚え書き）。 */
+  /** C4：押し合いの見た目（玉ごと、決着の瞬間の値をそのまま残す）。 */
+  clashSnap:new WeakMap<object,{look:ClashLook;d0:number;hit:boolean;broke:boolean}>(),
+  kiMem:new WeakMap<object,{spent?:Set<string>;lostAt?:number|null;tug?:{vel?:number;since?:number};last?:number;sentAt?:number}>(),
  }),[])
+ // ki-link：外したら自分の記録を消す
+ useEffect(()=>()=>{dropKi(kiLinkOf(scene.userData),`ki-giant-orb:${placementId}:`,true)},[scene,placementId])
 
  const resolveActor=useCallback((userId:string,isLocal:boolean):PoseActor|null=>{
   const u=latest.current.users,{camera,gl}=get()
@@ -213,6 +227,12 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     case 'fire':holders.charge(e.senderId);book.fire(e.senderId,now,{held:e.held,origin:e.origin,target:e.target,k:e.k,e:e.e,hit:e.hit,groundY:e.groundY});break
     case 'press':if(!e.on||rate.allow(e.senderId,performance.now()))book.press(e.senderId,now,e.on);break
     case 'boom':book.boom(e.senderId,now,e.pos);break
+    // 光線に止められた／放された（玉の持ち主が決めて送る）
+    case 'stop':book.hold(e.senderId,now,true,{by:e.by,u:e.u,at:e.at,pos:e.pos});break
+    case 'go':book.hold(e.senderId,now,false);break
+    case 'tug':book.tug(e.senderId,now,e.pos);break
+    // 押し合いの決着（C3）
+    case 'end':book.end(e.senderId,now,{r:e.r,pos:e.pos,to:e.to});break
    }
   })
  },[events,preview,ids.channel,book,clock,rate,holders])
@@ -227,10 +247,12 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   try{const {gl,camera}=get();v.begin(0,camera);v.end();for(const o of v.warmables)o.visible=true;(gl as {compile?:(o:Object3D,c:Camera,s?:Scene)=>unknown}).compile?.(v.root,camera,scene);v.begin(0,camera);v.end()}catch{/* optional */}
   const pv=createPressVfx();g.add(pv.root);pressRef.current=pv
   try{const {gl,camera}=get();pv.begin(0,camera);for(const o of pv.warmables)o.visible=true;(gl as {compile?:(o:Object3D,c:Camera,s?:Scene)=>unknown}).compile?.(pv.root,camera,scene);pv.end()}catch{/* optional */}
+  const cv=createClashVfx();g.add(cv.root);clashRef.current=cv
+  try{const {gl,camera}=get();cv.begin(0,camera);for(const o of cv.warmables)o.visible=true;(gl as {compile?:(o:Object3D,c:Camera,s?:Scene)=>unknown}).compile?.(cv.root,camera,scene);cv.begin(0,camera);cv.end()}catch{/* optional */}
   const ev=createEarthVfx();g.add(ev.root);earthRef.current=ev
   try{const {gl,camera}=get();ev.begin(0,camera);for(const o of ev.warmables)o.visible=true;(gl as {compile?:(o:Object3D,c:Camera,s?:Scene)=>unknown}).compile?.(ev.root,camera,scene);ev.begin(0,camera);ev.end()}catch{/* optional */}
   quality.current=-1
-  return()=>{g.remove(v.root);v.dispose();vfxRef.current=null;g.remove(pv.root);pv.dispose();pressRef.current=null;g.remove(ev.root);ev.dispose();earthRef.current=null}
+  return()=>{g.remove(v.root);v.dispose();vfxRef.current=null;g.remove(pv.root);pv.dispose();pressRef.current=null;g.remove(ev.root);ev.dispose();earthRef.current=null;g.remove(cv.root);cv.dispose();clashRef.current=null}
  },[get,scene])
  useEffect(()=>{if(preview)return;const a=new GiantAudio();audioRef.current=a;return()=>{a.dispose();if(audioRef.current===a)audioRef.current=null}},[preview])
  useEffect(()=>()=>{controller.cancel()},[controller])
@@ -248,6 +270,115 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  }
  const heardOf=(o:object)=>{let h=s.heard.get(o);if(!h){h={stage:1,beat:-1,thrown:false,push:-Infinity,buzz:-Infinity,crack:-Infinity,boom:false,fizzle:false};s.heard.set(o,h)}return h}
 
+ /**
+  * ki-link（C0）：この画面にある溜め中・飛行中の玉をシーンの目印に書く。かめはめは等の別アイテムがこれを読む。
+  * 書かなかった自分の記録はこのフレームで消す。
+  */
+ const writeKiLink=(now:number)=>{
+  const link=kiLinkOf(scene.userData),wall=wallNow(),pre=`ki-giant-orb:${placementId}:`,R=s.kiRec,ids=s.kiIds
+  ids.clear();R.placement=placementId
+  const put=(id:string)=>{R.id=id;writeKi(link,R,wall);ids.add(id)}
+  for(const act of book.acts()){
+   if(act.releasedAt!=null||act.cancelledAt!=null)continue
+   const a=s.actors.get(act.userId);if(!a)continue
+   const held=now-act.startedAt,r=radiusOf(held)
+   centerOnTip(a,r,s.tmp2)
+   R.by='';R.owner=act.userId;R.shot=String(act.startedAt);R.phase='charge';s.tmp2.toArray(R.pos);R.dir[0]=R.dir[1]=R.dir[2]=0
+   R.radius=r;R.speed=0;R.power=sizeOf(r);R.push=0;R.live=held>=.3;R.force=ballForce(R.power,0)
+   put(pre+act.userId+':c')
+  }
+  for(const b of book.balls()){
+   // 引き分けの爆発は少しのあいだ書き続ける（光線の持ち主の画面が、光線を切る合図として読む）
+   const lingering=b.result==='draw'&&b.boomAt!=null&&now-b.boomAt<.5
+   if(b.boomAt!=null&&now>=b.boomAt&&!lingering)continue
+   const owner=b.userId?book.get(b.userId):undefined,pr=s.prev.get(b)
+   let dx=pr?pr.vx:b.target[0]-b.pos[0],dy=pr?pr.vy:b.target[1]-b.pos[1],dz=pr?pr.vz:b.target[2]-b.pos[2]
+   const l=Math.hypot(dx,dy,dz);if(l>1e-6){dx/=l;dy/=l;dz/=l}else dx=dy=dz=0
+   R.owner=b.userId??'';R.shot=String(b.t0);R.phase='fly';R.pos[0]=b.pos[0];R.pos[1]=b.pos[1];R.pos[2]=b.pos[2];R.dir[0]=dx;R.dir[1]=dy;R.dir[2]=dz
+   R.radius=b.radius;R.speed=b.speed
+   // C4：押し合い・決着で飛ばされる間は、本当の動き（かめはめはが 1 フレーム遅れを先へ伸ばすのに使う）
+   if(b.rush){const u=b.rush.from,v=b.rush.to,l=Math.hypot(v[0]-u[0],v[1]-u[1],v[2]-u[2]);if(l>1e-6){R.dir[0]=(v[0]-u[0])/l;R.dir[1]=(v[1]-u[1])/l;R.dir[2]=(v[2]-u[2])/l;R.speed=l/b.rush.dur}}
+   else if(b.held&&pr){R.speed=Math.hypot(pr.vx,pr.vy,pr.vz)}
+   R.power=sizeOf(b.radius);R.push=owner&&owner.ball===b?pressAmount(owner,now):0;R.live=!lingering&&!b.result
+   if(lingering)R.phase='boom'
+   R.by=b.held||b.result?b.heldBy:'';R.at=b.contact??R.dir;R.force=ballForce(sizeOf(b.radius),R.push);R.res=b.result||''
+   put(pre+R.owner+':'+R.shot)
+  }
+  for(const id of link.recs.keys())if(id.startsWith(pre)&&!ids.has(id))link.recs.delete(id)
+ }
+ /**
+  * C1：自分の飛んでいる玉に、別アイテムの光線（かめはめは）が入ったら止める／離れたら放す。決めるのは玉の持ち主だけ。
+  * C2：止まっている間は押し合い。持ち主が光線の向きの線の上で玉を動かし、玉の中心を 1 秒に 10 回送る。
+  */
+ const judgeStops=(now:number)=>{
+  const st=latest.current,me=st.localId
+  const beams=readKi(kiLinkOf(scene.userData),wallNow(),{kind:'beam',notItem:'ki-giant-orb'},s.kiBeams)
+  // どの画面でも：止まっている玉は、止めた光線が入る点を自分の画面の光線の記録から測り直す（かめはめははそこで先端を切る）
+  for(const x of book.balls()){
+   if(!(x.held||x.rush)||x.boomAt!=null||!x.contact)continue
+   const r=beams.find(r=>r.owner===x.heldBy)
+   if(r)beamEntry(r.pos,r.dir,Infinity,r.radius,x.pos,x.radius,x.contact)
+  }
+  if(!me)return
+  const a=book.get(me),b=a?.ball;if(!a||!b||b.boomAt!=null)return
+  let mem=s.kiMem.get(b);if(!mem){mem={};s.kiMem.set(b,mem)}
+  const dt=Math.min(.1,Math.max(0,now-(mem.last??now)));mem.last=now
+  const d=judgeHold(b,beams,now,mem) as {t:'stop'|'go';by:string;u:number;at:number[];pos:number[]}|null
+  if(d){
+   const p=d.t==='stop'?makeStop(d):makeGo()
+   book.hold(me,now,d.t==='stop',d.t==='stop'?d:undefined)
+   if(d.t==='go')mem.tug=undefined
+   if(st.events){st.events.emit(st.channel,p);stats.current.sent++}
+   return
+  }
+  if(!b.held)return
+  const r=beams.find(r=>r.owner===b.heldBy&&r.live)
+  const tug=r?tugStep(b,r,ballForce(sizeOf(b.radius),pressAmount(a,now)),dt,now,mem.tug??(mem.tug={})):null
+  // C3：端まで押した／上限の時間 → 決着
+  const end=judgeEnd(b,r??null,tug?.edge??null,now) as {t:'end';r:'ball'|'beam'|'draw';pos:number[];to:number[]}|null
+  if(end){
+   book.end(me,now,end)
+   if(st.events){st.events.emit(st.channel,makeEnd(end));stats.current.sent++}
+   return
+  }
+  if(r&&st.events&&!(now-(mem.sentAt??-1)<.1)){mem.sentAt=now;st.events.emit(st.channel,makeTug(b.pos));stats.current.sent++}
+ }
+ /**
+  * C4：光線と玉がぶつかっている所（押し合いの最中）と、決着の弾け。どの画面でも、届いた玉の状態と光線の記録から描いて鳴らす。
+  * 光線の記録は前のフレームに judgeStops が読んだもの。
+  */
+ const drawClashes=(now:number,cv:ClashVfx|null,audio:GiantAudio|null,pv:PressVfx|null,ev:EarthVfx|null)=>{
+  const me=latest.current.localId
+  for(const b of book.balls()){
+   let c=s.clashSnap.get(b)
+   if(b.held&&b.contact&&b.boomAt==null){
+    const r=s.kiBeams.find((r:any)=>r.owner===b.heldBy);if(!r)continue
+    const owner=b.userId?book.get(b.userId):undefined,amt=owner&&owner.ball===b?pressAmount(owner,now):0
+    const fb=beamForceOf(r),fo=ballForce(sizeOf(b.radius),amt),seed=seedOf(b.userId??'')
+    if(!c){c={look:{contact:new Vector3(),dir:new Vector3(),center:new Vector3(),radius:1,beamRadius:.2,beamColor:new Color(),ballColor:CLASH_BALL_COLOR,force:2,adv:0,since:0,seed},d0:NaN,hit:false,broke:false};s.clashSnap.set(b,c)}
+    const L=c.look
+    L.contact.fromArray(b.contact);L.dir.fromArray(r.dir);L.center.fromArray(b.pos);L.radius=b.radius;L.beamRadius=r.radius
+    L.beamColor.setHSL((Number.isFinite(r.hue)?r.hue:CLASH_DEFAULT_HUE)/360,.85,.6);L.force=fb+fo;L.adv=Math.max(-1,Math.min(1,(fo-fb)/3));L.since=now-b.heldAt;L.seed=seed
+    // 勝ち負けの近さ：止まった所から手元の端・奥の端までのどこにいるか
+    const dist=(b.pos[0]-r.pos[0])*r.dir[0]+(b.pos[1]-r.pos[1])*r.dir[1]+(b.pos[2]-r.pos[2])*r.dir[2]
+    if(!Number.isFinite(c.d0))c.d0=dist
+    const E=tugEdges(b.radius,c.d0),tension=dist<=c.d0?(c.d0-dist)/Math.max(.5,c.d0-E.near):(dist-c.d0)/Math.max(.5,E.far-c.d0)
+    const pr=s.prev.get(b),vel=pr?pr.vx*r.dir[0]+pr.vy*r.dir[1]+pr.vz*r.dir[2]:0
+    if(!c.hit){c.hit=true;audio?.play('clashHit',L.contact,{size:sizeOf(b.radius)});if(b.userId===me)buzz()}
+    cv?.contact(L)
+    audio?.clash(String(b.t0)+(b.userId??''),L.contact,Math.min(1,L.force/12),Math.min(1,Math.max(0,tension)),vel)
+    // 地面：ぶつかっている所の下から土煙と小石（近いほど・力が強いほど）
+    const close=Math.min(1,Math.max(0,1-(L.contact.y-b.groundY-1)/(6+b.radius*.5))),k=close*Math.min(1,L.force/10)
+    if(k>.02){s.hit.set(L.contact.x,b.groundY,L.contact.z);pv?.dust(s.hit,1+b.radius*.45,k,seed);ev?.pebbles(s.hit,1.4+.15*b.radius,k,seed)}
+   }else if(c&&b.result&&b.resultAt!=null){
+    const age=now-b.resultAt
+    if(age>=0&&age<CLASH_BREAK_S){
+     cv?.breakup(c.look,b.result,age)
+     if(!c.broke){c.broke=true;audio?.play('clashBreak',c.look.contact,{size:sizeOf(b.radius)});if(b.userId===me)buzz()}
+    }
+   }
+  }
+ }
  /** 溜めている人の玉（と弾け・足元のオーラ）。 */
  const drawCharge=(vfx:GiantVfx,a:PoseActor,act:Act,now:number)=>{
   const held=now-act.startedAt,r=radiusOf(held),beat=beatOf(held)
@@ -281,8 +412,9 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
 
   const ev=earthRef.current
   const q=import.meta.env.DEV&&DEV_QUALITY!=null?DEV_QUALITY:state.gl.xr.isPresenting||IS_MOBILE?0:2
-  if(q!==quality.current){quality.current=q;vfx?.setQuality(q as 0|2);ev?.setQuality(q as 0|2)}
-  vfx?.begin(now,state.camera);ev?.begin(now,state.camera)
+  const cv=clashRef.current
+  if(q!==quality.current){quality.current=q;vfx?.setQuality(q as 0|2);ev?.setQuality(q as 0|2);cv?.setQuality(q as 0|2)}
+  vfx?.begin(now,state.camera);ev?.begin(now,state.camera);cv?.begin(now,state.camera)
   const pv=pressRef.current,audio=audioRef.current
   pv?.begin(now,state.camera);audio?.listen(state.camera);audio?.begin()
   const acting=new Set<string>()
@@ -316,7 +448,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   // 放った玉と爆発
   if(vfx)for(const b of book.balls()){
    const L=s.look;L.seed=seedOf(b.userId??'');L.groundY=b.groundY;L.intake=0;L.pulse=0;L.press=0;L.vx=L.vy=L.vz=0
-   const owner=b.userId?book.get(b.userId):undefined,amt=owner&&owner.ball===b?pressAmount(owner,now):0
+   const owner=b.userId?book.get(b.userId):undefined,amt=Math.max(owner&&owner.ball===b?pressAmount(owner,now):0,b.held?CLASH_STRAIN:0)
    const h=heardOf(b)
    if(b.boomAt==null||now<b.boomAt){
     // 飛んでいる玉の熱さは大きさから。押しこまれている間は震えて、ばちばちが強まる
@@ -336,10 +468,10 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     s.hit.set(b.pos[0],b.groundY,b.pos[2]);pv?.dust(s.hit,b.radius,low*(.3+.7*amt),seedOf(b.userId??''))
     audio?.roll(String(b.t0)+(b.userId??''),s.center,sizeOf(b.radius),b.speed,b.sink,amt)
    }else if(now-b.boomAt<BOOM_S){
-    s.center.fromArray(b.boomPos!);vfx.boom(s.center,boomRadius(b.radius),now-b.boomAt,L.seed)
+    s.center.fromArray(b.boomPos!);vfx.boom(s.center,boomRadius(b.radius)*(b.boomScale??1),now-b.boomAt,L.seed)
     if(!h.boom){
      h.boom=true;audio?.play('boom',s.center,{size:sizeOf(b.radius)})
-     s.wakes.push({pos:s.center.clone(),groundY:b.groundY,radius:boomRadius(b.radius),seed:L.seed,t:b.boomAt})
+     s.wakes.push({pos:s.center.clone(),groundY:b.groundY,radius:boomRadius(b.radius)*(b.boomScale??1),seed:L.seed,t:b.boomAt})
      if(s.wakes.length>MAX_WAKES)s.wakes.shift()
     }
    }
@@ -363,8 +495,11 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    for(let i=s.wakes.length-1;i>=0;i--){const w=s.wakes[i];if(now-w.t>=SCORCH_S||now<w.t-1)s.wakes.splice(i,1)}
    for(const w of s.wakes){const age=Math.max(0,now-w.t);if(age<BLAST_S)ev.blast(w.pos,w.radius,w.groundY,age,w.seed);s.hit.set(w.pos.x,w.groundY,w.pos.z);ev.scorch(s.hit,w.radius,age,w.seed)}
   }
+  drawClashes(now,cv,audio,pv,ev)
+  judgeStops(now)
+  writeKiLink(now)
   rest.hidden=held
-  vfx?.end();pv?.end();ev?.end();audio?.end()
+  vfx?.end();pv?.end();ev?.end();cv?.end();audio?.end()
 
   const isBusy=st.localId?book.stateOf(st.localId)!=='idle':false
   if(isBusy!==busyRef.current){busyRef.current=isBusy;setBusy(isBusy)}
@@ -373,7 +508,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    const me=st.localId?book.get(st.localId):undefined,b=me?.ball
    report.current={placementId,heldByMe:mine,heldAny:held,now,state:st.localId?book.stateOf(st.localId):null,
     act:me?{held:me.releasedAt==null?now-me.startedAt:me.held,stage:stageOf(me.releasedAt==null?now-me.startedAt:me.held),radius:radiusOf(me.releasedAt==null?now-me.startedAt:me.held),released:me.releasedAt!=null,pressOn:me.pressOn}:null,
-    ball:b?{pos:b.pos.map((x:number)=>+x.toFixed(2)),speed:+b.speed.toFixed(2),pressing:b.pressing,u:+b.u.toFixed(3),k:+b.k.toFixed(3),boomAt:b.boomAt,target:b.target,hit:b.hit}:null,
+    ball:b?{pos:b.pos.map((x:number)=>+x.toFixed(2)),speed:+b.speed.toFixed(2),held:b.held,heldBy:b.heldBy,contact:b.contact,result:b.result,rush:b.rush,boomPos:b.boomPos,tug:s.kiMem.get(b)?.tug??null,pressing:b.pressing,u:+b.u.toFixed(3),k:+b.k.toFixed(3),boomAt:b.boomAt,target:b.target,hit:b.hit}:null,
     balls:book.balls().length,last:controller.state.last,stats:{...stats.current},audio:audioRef.current?.report()??null,
     pose:(bridge as unknown as {debug?:()=>unknown})?.debug?.()??null}
   }
@@ -386,9 +521,11 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   node.userData.giantDev={placementId,grabId:ids.grab,channel:ids.channel,clock,book,
    press:()=>controller.press('dev'),release:()=>controller.release(),auto:()=>controller.auto(),unlockAudio:()=>audioRef.current?.unlock(),
    setAim:(dir:number[]|null)=>{aimOverride.current=dir?new Vector3().fromArray(dir).normalize():null},
-   report:()=>report.current}
+   report:()=>report.current,
+   /** ki-link（C0）：シーンの目印に今ある記録（自分の玉も相手の光線も）。 */
+   kiLink:()=>readKi(kiLinkOf(scene.userData),wallNow(),{}).map(r=>({...r,pos:[...r.pos],dir:[...r.dir],at:[...r.at]}))}
   return()=>{delete node.userData.giantDev}
- },[placementId,ids,clock,controller,book])
+ },[placementId,ids,clock,controller,book,scene])
 
  return <group ref={root}>
   <PhysicsRayProbe sink={physRef}/>

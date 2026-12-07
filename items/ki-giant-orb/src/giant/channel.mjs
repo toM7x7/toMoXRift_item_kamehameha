@@ -23,6 +23,14 @@ export const makeFire=({held,origin,target,k=1,e=2,hit,groundY})=>({v:1,t:'fire'
 /** 押しこむ（押している間 0.5 秒ごとに on をくり返す）／やめる。 */
 export const makePress=on=>({v:1,t:'press',on:!!on})
 export const makeBoom=pos=>({v:1,t:'boom',pos:vec(pos)})
+/** 光線に止められた（C1、玉の持ち主が決める）。by は光線の持ち主、u は止まった所の進み、at は光線が玉に入る点。 */
+export const makeStop=({by,u,at,pos})=>({v:1,t:'stop',by:String(by).slice(0,200),u:round(Math.min(1,Math.max(0,u)),5),at:vec(at),...(pos?{pos:vec(pos)}:{})})
+/** 光線が離れた・終わった：また進む。 */
+export const makeGo=()=>({v:1,t:'go'})
+/** 押し合いの最中の玉の中心（持ち主が 1 秒に 10 回まで送る）。 */
+export const makeTug=pos=>({v:1,t:'tug',pos:vec(pos)})
+/** 押し合いの決着（C3、持ち主が決める）。r：'ball'|'beam'|'draw'、pos：玉の中心、to：玉が飛んで爆発する所。 */
+export const makeEnd=({r,pos,to})=>({v:1,t:'end',r,pos:vec(pos),to:vec(to)})
 
 /**
  * 受けとった合図（{payload,senderId}）を調べる。おかしなものは null。senderId はサーバーが付ける。
@@ -47,6 +55,19 @@ export function readEvent(event){
   }
   case 'press':return typeof p.on==='boolean'?{senderId,t:'press',on:p.on}:null
   case 'boom':{const pos=readVec(p.pos);return pos?{senderId,t:'boom',pos}:null}
+  case 'stop':{
+   const at=readVec(p.at),pos=p.pos===undefined?null:readVec(p.pos)
+   if(!at||p.pos!==undefined&&!pos||typeof p.by!=='string'||!p.by||p.by.length>200||!finite(p.u)||p.u<0||p.u>1)return null
+   return {senderId,t:'stop',by:p.by,u:p.u,at,pos}
+  }
+  case 'go':return {senderId,t:'go'}
+  case 'tug':{const pos=readVec(p.pos);return pos?{senderId,t:'tug',pos}:null}
+  case 'end':{
+   const pos=readVec(p.pos),to=readVec(p.to)
+   if(!pos||!to||!['ball','beam','draw'].includes(p.r))return null
+   if(Math.hypot(to[0]-pos[0],to[1]-pos[1],to[2]-pos[2])>80)return null
+   return {senderId,t:'end',r:p.r,pos,to}
+  }
  }
  return null
 }

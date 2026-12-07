@@ -1,5 +1,5 @@
 // 部屋の全員の「溜め」と「放った玉」の帳簿。時刻はこの端末の時計（他人の合図は届いた時刻）。
-import {BOOM_S,LAUNCH_S,MIN_HELD_S,advanceFlight,createFlight,forceBoom,pressFlight,radiusOf} from './rules.mjs'
+import {BOOM_S,LAUNCH_S,MIN_HELD_S,advanceFlight,createFlight,endFlight,forceBoom,holdFlight,pressFlight,radiusOf,tugFlight} from './rules.mjs'
 
 /** 溜めの合図が途切れてから捨てるまで（s）。溜めている本人は 4 秒ごとに合図をくり返す。 */
 export const STALE_CHARGE_S=10
@@ -60,6 +60,28 @@ export function createGiantBook(){
    if(b.boomAt==null)forceBoom(b,now,pos)
    else b.boomPos=[...pos]
    return true
+  },
+  /** 光線に止められた／放された（C1）。その人の、まだ爆発していない玉に効く。 */
+  hold(userId,now,on,info){
+   const b=acts.get(userId)?.ball
+   if(!b||b.boomAt!=null)return false
+   advanceFlight(b,now)
+   return holdFlight(b,now,on,info)
+  },
+  /** 押し合いの決着（C3、持ち主が決めた）。 */
+  end(userId,now,info){
+   const b=acts.get(userId)?.ball
+   if(!b||b.boomAt!=null)return false
+   advanceFlight(b,now)
+   return endFlight(b,now,info)
+  },
+  /** 押し合いの最中の玉の中心（持ち主から届いた）。 */
+  tug(userId,now,pos){
+   const b=acts.get(userId)?.ball
+   if(!b||b.boomAt!=null)return false
+   advanceFlight(b,now)
+   tugFlight(b,pos)
+   return b.held
   },
   /** 取り消し（短すぎる・持つのをやめた・退室）。 */
   cancel(userId,now){

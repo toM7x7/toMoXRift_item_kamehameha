@@ -52,7 +52,7 @@ export function createVrStance(){
    */
   update({left,right,feet,yaw,eyeHeight,holdPoint=null},dt){
    if(!validVec(left)||!validVec(right)||!validVec(feet)||!finite(yaw)){out.valid=false;return out}
-   const eye=finite(eyeHeight)&&eyeHeight>.5&&eyeHeight<3?eyeHeight:1.5,k=eye/1.5
+   const eye=finite(eyeHeight)&&eyeHeight>.25&&eyeHeight<3?eyeHeight:1.5,k=eye/1.5
    const apart=dist(left,right)
    two=two?apart<TWO_HAND_OFF_M*k:apart<TWO_HAND_ON_M*k
    // The first frame starts where it is; afterwards the orb glides.

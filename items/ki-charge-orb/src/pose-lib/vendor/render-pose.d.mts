@@ -10,6 +10,8 @@ export interface RenderPoseBridge {last:PoseMetrics|null;frames:number;restored:
 export function roleOf(name:string):string|null
 export function inspectHumanoidRigs(scene:Object3D):HumanoidRig[]
 /** `reuse`: an earlier snapshot of the same skeleton, overwritten and returned instead of allocating a new one. */
+/** Nodes a rig uses that are not joints of its skeleton (a hand dropped from the skin palette); empty for ordinary skeletons. */
+export function offSkeletonBones(skeleton:Skeleton):Object3D[]
 export function captureBones(skeleton:Skeleton,reuse?:{bone:Bone;position:Vector3;quaternion:Quaternion;scale:Vector3}[]|null):{bone:Bone;position:Vector3;quaternion:Quaternion;scale:Vector3}[]
 export function restoreBones(snapshot:ReturnType<typeof captureBones>):void
 export function prepareRig(rig:HumanoidRig):PreparedRig

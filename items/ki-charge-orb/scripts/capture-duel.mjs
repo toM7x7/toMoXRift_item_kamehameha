@@ -12,7 +12,7 @@ const ROOT=join(import.meta.dirname,'..')
 const OUT=join(ROOT,'output','capture-duel')
 const exe=join(process.env.LOCALAPPDATA??'','ms-playwright','chromium-1243','chrome-win64','chrome.exe')
 mkdirSync(OUT,{recursive:true})
-const browser=await chromium.launch({executablePath:exe,args:['--use-angle=d3d11','--ignore-gpu-blocklist','--enable-gpu']})
+const browser=await chromium.launch({executablePath:exe,args:['--use-angle=d3d11','--mute-audio','--ignore-gpu-blocklist','--enable-gpu']})
 const results={},errors=[],shots=[]
 const check=(name,ok,detail)=>{results[name]={ok:!!ok,detail};console.log(ok?'PASS':'FAIL',name,detail===undefined?'':JSON.stringify(detail))}
 

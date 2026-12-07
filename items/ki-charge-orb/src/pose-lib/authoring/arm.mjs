@@ -69,6 +69,31 @@ export function clearance(p,c){
  const radialGap=r-ellipse
  return beyond>0?Math.max(radialGap,beyond-ellipse*.35):radialGap
 }
+/**
+ * The shortest move (written into `out`) that brings p at least `margin` m outside every collider's skin, or zero.
+ * Short, round bodies (mascots) put authored hand points inside the belly: the body unit follows the hip height,
+ * the skin does not. Pushes along the collider's radial direction (its front when p sits on the axis); a few rounds
+ * settle points between two volumes (pelvis and thigh). deep (m): leave points less than this far inside alone.
+ */
+const PUSH_Q=new Vector3(),PUSH_R=new Vector3()
+export function skinPush(p,colliders,margin,out,skip,deep=0){
+ out.set(0,0,0);if(!colliders?.length)return out
+ const q=PUSH_Q.copy(p),radial=PUSH_R
+ for(let round=0;round<4;round++){
+  let worst=null,gap=margin
+  for(const c of colliders){if(skip&&skip(c))continue;const d=clearance(q,c);if(d<gap){gap=d;worst=c}}
+  if(!worst)break
+  const c=worst,s=c.start,ax=c.axis
+  radial.copy(q).sub(s);const along=clamp(radial.dot(ax),0,c.length);radial.addScaledVector(ax,-along)
+  if(radial.lengthSq()<1e-12)radial.copy(c.front)
+  radial.normalize()
+  // Only points deeper than `deep` move, by twice the excess up to the margin (no jump at the threshold).
+  const step=Math.min(margin-gap+1e-4,2*Math.max(0,-gap-deep))
+  if(step<=1e-6)break
+  q.addScaledVector(radial,step);out.addScaledVector(radial,step)
+ }
+ return out
+}
 export function minClearance(p,colliders,skip){let best=Infinity,which=null;for(const c of colliders){if(skip&&skip(c))continue;const d=clearance(p,c);if(d<best){best=d;which=c.key}}return {distance:best,key:which}}
 
 /** One elbow direction on the reach circle, written into `out` (a slot). K holds the arm's rest data. */

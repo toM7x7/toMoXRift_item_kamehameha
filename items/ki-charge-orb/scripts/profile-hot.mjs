@@ -8,7 +8,7 @@ const args=process.argv.slice(2),opt=(k,d)=>{const i=args.indexOf('--'+k);return
 const vrm=opt('vrm',null),seconds=Number(opt('seconds',4)),state=opt('state','charge')
 const BASE=process.env.KI_BASE??'http://127.0.0.1:5285/'
 const exe=join(process.env.LOCALAPPDATA??'','ms-playwright','chromium-1243','chrome-win64','chrome.exe')
-const browser=await chromium.launch({executablePath:existsSync(exe)?exe:undefined,args:['--use-angle=d3d11','--ignore-gpu-blocklist','--enable-gpu']})
+const browser=await chromium.launch({executablePath:existsSync(exe)?exe:undefined,args:['--use-angle=d3d11','--mute-audio','--ignore-gpu-blocklist','--enable-gpu']})
 const page=await browser.newPage({viewport:{width:1280,height:800}})
 const q=new URLSearchParams({lab:'',cam:'1.55,2.05,2.4,-0.1,1.1,-1.3'});if(vrm){q.set('vrm',resolve(vrm));q.set('vrm2',resolve(vrm))}
 await page.goto(BASE+'?'+q.toString().replace('lab=&','lab&'))
