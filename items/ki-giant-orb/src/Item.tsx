@@ -28,6 +28,8 @@ const REST_TRANSFORM={position:{x:0,y:ORB_HEIGHT,z:0},rotation:{x:0,y:0,z:0}}
 const HIT_RADIUS=.3
 /** 置いてある玉の半径（m）と、強く脈打つ間隔（s）。 */
 const REST_R=.13,REST_BEAT_S=2.6
+/** 光線の当たり判定をしない（見た目だけの物）。 */
+const NO_RAYCAST=()=>{}
 /** 置いてある玉の明るさの揺れ（drawRest と RestOrb のにじむ光で同じ値）。 */
 const restBreath=(t:number)=>{const breath=.5+.5*Math.sin(t*2.1),ph=(t%REST_BEAT_S)/REST_BEAT_S;return {breath,beat:Math.exp(-ph*9),ph}}
 const AUTO_TEXT='大玉を掲げて放つ（おまかせ）'
@@ -611,6 +613,7 @@ function RestOrb({link,autoId,enabled,onAuto}:{link:RestLink;autoId:string;enabl
   </Interactable>
   <mesh ref={m=>{simple.current[0]=m}} geometry={parts.core} material={parts.coreMat}/>
   <mesh ref={m=>{simple.current[1]=m}} geometry={parts.halo} material={parts.haloMat}/>
-  <sprite ref={glow} material={parts.glowMat} visible={false} renderOrder={-1}/>
+  {/* 当たり判定から外す：Sprite はカメラの無い光線（掴む・触るの判定）で例外を投げ、掴めなくなる（v12 の本番で起きた） */}
+  <sprite ref={glow} material={parts.glowMat} visible={false} renderOrder={-1} raycast={NO_RAYCAST}/>
  </group>
 }
