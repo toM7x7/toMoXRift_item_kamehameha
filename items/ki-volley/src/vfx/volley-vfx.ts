@@ -5,12 +5,13 @@
 // Positions are world space (the item cancels its parent transform). Fixed instance counts, no per-frame garbage.
 import {AdditiveBlending,Color,DynamicDrawUsage,Group,InstancedBufferAttribute,InstancedBufferGeometry,Float32BufferAttribute,Mesh,NormalBlending,ShaderMaterial,Uint16BufferAttribute,type Object3D} from 'three'
 
-export const COMETS=96,SPRITES=160,PUFFS=160
+export const COMETS=96,SPRITES=224,PUFFS=160
 
 /** Yellow, hotter with the tier (docs/design.md §2). [glow, core] per tier 1..4; index 0 = weak (early). */
 export const TIER_COLORS:[string,string][]=[['#a89040','#ece0a8'],['#ffe03a','#fffbd0'],['#ffc21f','#fffbe6'],['#ffaa22','#ffffff'],['#ffd21a','#ffffff']]
 export const CYAN='#6ff3ff'
-export const SPRITE={orb:0,ring:1,star:2,shock:3} as const
+export const SPRITE={orb:0,ring:1,star:2,shock:3,aura:4} as const
+
 
 const quad=(g:InstancedBufferGeometry)=>{g.setAttribute('position',new Float32BufferAttribute([-1,-1,0,1,-1,0,1,1,0,-1,1,0],3));g.setIndex(new Uint16BufferAttribute([0,1,2,0,2,3],1));return g}
 function inst(g:InstancedBufferGeometry,name:string,size:number,count:number){const a=new InstancedBufferAttribute(new Float32Array(size*count),size);a.setUsage(DynamicDrawUsage);g.setAttribute(name,a);return a}
@@ -95,10 +96,34 @@ void main(){
  gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
 }`
 const spriteFrag=/* glsl */`
+uniform float uTime;
 varying vec2 vUv;varying float vKind,vAlpha,vParam,vSpin;varying vec3 vColor;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<4;i++){s+=a*n(p);p*=2.03;a*=.5;}return s;}
 void main(){
  float r=length(vUv),a=0.;vec3 c=vColor;
- if(vKind<.5){ // orb: white core, coloured halo; param = how full (pulses brighter when ready)
+ if(vKind>3.5){ // aura: the waiting orb, burning (v11, 2026-12-09 「待機時のエフェクトをもっとかっこよく」, draft A 燃える気). param = energy (0 empty .. 1 full, more = the ready flash), spin = seed
+  // e: how far the flames reach (stops at full). flash: past full = the ready moment, the core flares instead (v6:
+  // big glows by the eye filled the first-person view).
+  float e=clamp(vParam,0.,1.),flash=clamp(vParam-1.,0.,.6);vec3 hot=vec3(1.,.98,.9);vec2 p=vUv;
+  // Three layers with crisp edges: orange-red outer tongues, the yellow inner flame, the white-hot core. Tongues are
+  // noise stretched upward (camera up) and scrolling up; taller above the orb than below.
+  float up=.12+.88*smoothstep(-.3,.65,p.y);
+  float n1=fbm(vec2(p.x*6.5+vSpin*7.,p.y*1.7-uTime*3.1));n1=min(n1*n1*2.2,1.25); // squared: pointed tips, not bumps; capped inside the quad
+  float n2=fbm(vec2(p.x*7.5-vSpin*3.,p.y*3.6-uTime*4.6));
+  float n3=fbm(vec2(p.x*7.5+vSpin*11.,p.y*2.4-uTime*3.8));n3=n3*n3*2.;
+  float eo=.19+.06*e+(.16+.2*e)*n1*up+.04*n2;
+  float ei=.13+.04*e+(.07+.11*e)*n3*up;
+  float outer=smoothstep(eo,eo-.05,r)*(.6+.4*n2);
+  float inner=smoothstep(ei,ei-.06,r);
+  float core=smoothstep(.11+.03*e+.06*flash,.02,r)*(1.+1.5*flash),halo=exp(-r*r*11.)*(.18+.14*e);
+  vec3 ember=mix(vec3(1.,.28,.02),vColor,.15);
+  vec3 col=ember*outer*.75+vColor*inner*1.1+hot*core*1.4+vColor*halo;
+  a=max(max(outer*.75,inner),max(core,halo));
+  c=col/max(a,.001);
+  a=clamp(a,0.,1.);
+ }else if(vKind<.5){ // orb: white core, coloured halo; param = how full (pulses brighter when ready)
   float core=smoothstep(.34,.0,r),halo=exp(-r*r*7.);
   a=max(core,halo*.8);c=mix(vColor,vec3(1.),core*.85)*(1.+vParam);
  }else if(vKind<1.5){ // approach ring: param = ring radius (0..1 of the quad)
@@ -169,7 +194,7 @@ export function createVolleyVfx():VolleyVfx{
  const pPos=inst(pg,'aPos',4,PUFFS),pLook=inst(pg,'aLook',4,PUFFS)
  const time={value:0}
  const cm=new ShaderMaterial({vertexShader:cometVert,fragmentShader:cometFrag,uniforms:{uTime:time,uCyan:{value:new Color(CYAN)}},transparent:true,depthWrite:false,blending:AdditiveBlending,toneMapped:false})
- const sm=new ShaderMaterial({vertexShader:spriteVert,fragmentShader:spriteFrag,transparent:true,depthWrite:false,blending:AdditiveBlending,toneMapped:false})
+ const sm=new ShaderMaterial({vertexShader:spriteVert,fragmentShader:spriteFrag,uniforms:{uTime:time},transparent:true,depthWrite:false,blending:AdditiveBlending,toneMapped:false})
  const pm=new ShaderMaterial({vertexShader:smokeVert,fragmentShader:smokeFrag,uniforms:{uTime:time},transparent:true,depthWrite:false,blending:NormalBlending})
  const comets=new Mesh(cg,cm),sprites=new Mesh(sg,sm),smoke=new Mesh(pg,pm)
  // The smoke under the glow (drawn first), additive light on top.

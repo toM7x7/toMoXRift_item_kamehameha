@@ -45,7 +45,7 @@ const noopSubscribe=()=>()=>{}
 const isTyping=()=>{const el=document.activeElement;return !!el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'||(el as HTMLElement).isContentEditable)}
 
 /** Shared with the resting twin orbs inside the Grabbable. */
-interface RestLink{now:()=>number;hidden:boolean;bodyHeld:boolean;/** World position of the twin orbs (follows the hand while the body is held). */pos:Vector3}
+interface RestLink{now:()=>number;hidden:boolean;bodyHeld:boolean;/** World position of the twin orbs (follows the hand while the body is held). */pos:Vector3;/** World position of each orb (drawn by the VFX). */orbs:[Vector3,Vector3]}
 
 export function Item(props:ItemProps){return <Suspense fallback={null}><KiVolley {...props}/></Suspense>}
 
@@ -62,7 +62,7 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  // Clashes (v6): one hub per screen, shared by every placed volley item (found on the scene).
  const hub=useMemo(()=>clashHubOf(scene.userData),[scene])
  useEffect(()=>hub.register(book),[hub,book])
- const rest=useMemo<RestLink>(()=>({now:clock.now,hidden:false,bodyHeld:false,pos:new Vector3()}),[clock])
+ const rest=useMemo<RestLink>(()=>({now:clock.now,hidden:false,bodyHeld:false,pos:new Vector3(),orbs:[new Vector3(),new Vector3()]}),[clock])
  const {baseUrl}=useXRift()
  const localId=users.localUser?.id??null
  const latest=useRef({users,events,localId,preview,viewpoint,channel:ids.channel})
@@ -75,7 +75,7 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
 
  const s=useMemo(()=>({
   actors:new Map<string,PoseActor>(),vr:new Map<string,PlayerMovement['vrTracking']>(),
-  cam:new Vector3(),camDir:new Vector3(),camRight:new Vector3(),camUp:new Vector3(),tmp:new Vector3(),tmp2:new Vector3(),
+  cam:new Vector3(),camDir:new Vector3(),camRight:new Vector3(),camUp:new Vector3(),tmp:new Vector3(),tmp2:new Vector3(),pt:new Vector3(),
   hands:{left:new Vector3(),right:new Vector3()},vrL:new Vector3(),vrR:new Vector3(),
   bullet:undefined as BulletState|undefined,puff:undefined as PuffState|undefined,
   colors:TIER_COLORS.map(([g])=>new Color(g)),white:new Color('#fff8e0'),
@@ -237,6 +237,22 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  /** Shots already heard (fired / landed). */
  const heard=useRef(new WeakMap<Shot,number>())
 
+ /**
+  * One waiting orb (palm or stand): the burning aura sprite and embers rising from it. k scales the embers with the
+  * orb (1 = a palm in third person).
+  */
+ const drawAura=(vfx:VolleyVfx,pos:Vector3,size:number,color:Color,alpha:number,energy:number,seed:number,now:number)=>{
+  vfx.sprite(SPRITE.aura,pos,size,color,alpha,energy,seed)
+  const k=size/.38
+  for(let i=0;i<5;i++){
+   // Each ember on its own clock (golden-ratio offsets: they never line up) and its own spot around the orb.
+   const ph=(now*(.7+.17*i)+seed*3.7+i*.618)%1,cyc=Math.floor(now*(.7+.17*i)+seed*3.7+i*.618),ang=cyc*2.4+i*1.3+seed*6
+   const sw=Math.sin(now*3+i*2.1+seed*9)
+   s.pt.set(pos.x+(.03*sw+.08*Math.cos(ang))*k,pos.y+(.05+ph*.32)*k,pos.z+.08*Math.sin(ang)*k)
+   vfx.sprite(SPRITE.star,s.pt,.04*k*(1-.6*ph),color,alpha*(1-ph)*(.5+.5*Math.min(1,energy)),0,now*4+i)
+  }
+ }
+
  /** Draw the two palm orbs of one player (and, for me, the approach ring on the hand that comes next). */
  const drawHands=(vfx:VolleyVfx,a:PoseActor,v:Volley|null,view:boolean,now:number,mine:boolean)=>{
   const ext=bridgeRef.current?.extension(a.userId)
@@ -247,11 +263,12 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    const tier=v&&now<v.endAt?v.tier:1
    const color=s.colors[tier]
    // Big enough to lightly cover the hand (2026-12-06, the user): the core about 12 cm, the halo past the fingers.
-   const size=(view?.15:.45)*(.45+.55*fill)*(1+.1*(tier-1))
+   // v11: the burning aura reaches further than the old glow, so a little smaller (.45 lit up the whole torso).
+   const size=(view?.15:.38)*(.45+.55*fill)*(1+.1*(tier-1))
    // A thrust pushes the orb out of the palm (it becomes the bullet): it dims while the arm is out.
    const out=ext?ext[side]:0
    const flash=Math.max(0,1-(now-s.readyFlash[side])/READY_FLASH_S)
-   vfx.sprite(SPRITE.orb,s.hands[side],size*(1+.5*flash),color,(.35+.65*fill)*(1-.6*out),.25*flash+.08*Math.sin(now*9))
+   drawAura(vfx,s.hands[side],size*(1+.08*flash),color,(.45+.55*fill)*(1-.6*out),fill+.6*flash,side==='left'?.13:.71,now)
    if(mine&&st&&st.lastShot!=null){
     const next=st.left!=null&&(st.right==null||st.left>st.right)?'right':'left'
     if(side===next&&fill<1){
@@ -376,6 +393,8 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    s.holding=holding
   }
   rest.hidden=held
+  // The twin orbs resting on their spot (hidden while held: they are in the palms then).
+  if(vfx&&!held)for(const i of [0,1])drawAura(vfx,rest.orbs[i],.4,s.colors[2],1,.85,i?.89:.37,now)
   // The orbs hum near them (resting, or in the hand of whoever holds them), quieter while held.
   audio?.setHum(rest.pos,held?.07:.14)
 
@@ -462,14 +481,8 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  */
 function TwinOrbs({link,autoId,enabled,onAuto}:{link:RestLink;autoId:string;enabled:boolean;onAuto:()=>void}){
  const bob=useRef<Group>(null),spin=useRef<Group>(null)
- const parts=useMemo(()=>{
-  // Each orb about the charge orb's size (12-16 cm): a bright core in a soft halo.
-  const core=new SphereGeometry(.11,24,16),halo=new SphereGeometry(.2,24,16)
-  const coreMat=new MeshBasicMaterial({color:new Color('#fff6c8'),toneMapped:false})
-  const haloMat=new MeshBasicMaterial({color:new Color('#ffd23a'),transparent:true,opacity:.28,blending:AdditiveBlending,depthWrite:false,toneMapped:false})
-  return {core,halo,coreMat,haloMat}
- },[])
- useEffect(()=>()=>{parts.core.dispose();parts.halo.dispose();parts.coreMat.dispose();parts.haloMat.dispose()},[parts])
+ // The orbs themselves are drawn by the item's VFX (the aura sprite, v11); these only carry where they are.
+ const orbA=useRef<Group>(null),orbB=useRef<Group>(null)
  useFrame(()=>{
   const g=bob.current,sp=spin.current;if(!g||!sp)return
   const t=link.now()
@@ -477,17 +490,15 @@ function TwinOrbs({link,autoId,enabled,onAuto}:{link:RestLink;autoId:string;enab
   g.getWorldPosition(link.pos)
   if(link.bodyHeld)g.position.set(0,0,0);else g.position.set(.008*Math.sin(t*.7),.03*Math.sin(t*1.25),.008*Math.cos(t*.55))
   sp.rotation.set(.35*Math.sin(t*.4),t*1.6,.2)
-  parts.haloMat.opacity=.24+.08*Math.sin(t*5)
+  orbA.current?.getWorldPosition(link.orbs[0]);orbB.current?.getWorldPosition(link.orbs[1])
  })
  return <group ref={bob}>
   <Interactable id={autoId} interactionText={AUTO_TEXT} enabled={enabled} onInteract={onAuto}>
    <mesh name="ki-volley-hit"><sphereGeometry args={[HIT_RADIUS,24,16]}/><meshBasicMaterial colorWrite={false} depthWrite={false} transparent opacity={0}/></mesh>
   </Interactable>
   <group ref={spin}>
-   {[-1,1].map(k=><group key={k} position={[.22*k,0,0]}>
-    <mesh geometry={parts.core} material={parts.coreMat}/>
-    <mesh geometry={parts.halo} material={parts.haloMat}/>
-   </group>)}
+   <group ref={orbA} position={[-.22,0,0]}/>
+   <group ref={orbB} position={[.22,0,0]}/>
   </group>
  </group>
 }
