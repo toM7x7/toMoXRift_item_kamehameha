@@ -15,6 +15,7 @@ import {HOLD_REFRESH_S,createHolderBook,nearestPlayer} from './orb/holder.mjs'
 import {createOrbClock,type OrbClock} from './orb/clock.mjs'
 import {createLocalController} from './orb/controller.mjs'
 import {dropKi,kiLinkOf,readKi,wallNow,writeKi} from './link/ki-link.mjs'
+import {dropRec,entersNullify,isNullified,linkOf,writeRec} from './link/tomo-link.mjs'
 import {INFUSE_MAX,beamLook,canInfuse,fizzleLook,heldForCharge,infuse,infuseLook,orbLook,poseClock,stageOf,type BeamLook,type InfuseLook,type FizzleLook,type OrbAction,type OrbLook,type PoseClock} from './orb/timeline.mjs'
 import {createPoseBridge,type PoseActor,type PoseBridge} from './pose-bridge'
 import {KiAudio} from './audio/ki-audio'
@@ -176,6 +177,9 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   /** ki-link（C3）：玉に止められた光線の先端（d：撃ち出す点から m、t：時刻、res：決着）。玉が消えたら、そこから伸び直す。 */
   kiCuts:new WeakMap<object,{d:number;t:number;res:string;d0:number;p:number;vel:number}>(),
   kiRec:{id:'',item:'ki-charge-orb',kind:'beam',owner:'',placement:'',shot:'',phase:'beam',pos:[0,0,0],dir:[0,0,-1],len:0,radius:0,speed:0,power:0,push:0,live:true,hue:null} as Record<string,any>,
+  /** tomo-link（不活性の場）：判定に使う点と、結界の境界で切れた光線の先端（撃ち出す点から m）。 */
+  tlPos:[0,0,0],tlA:[0,0,0],tlB:[0,0,0],tlHit:[0,0,0],nullCuts:new WeakMap<object,number>(),
+  tlRec:{id:'',type:'presence',item:'ki-charge-orb',placement:'',pos:[0,0,0],holder:'',abides:['nullify'],state:'idle'} as Record<string,any>,
  }),[])
  // ki-link：外したら自分の記録を消す
  useEffect(()=>()=>{dropKi(kiLinkOf(scene.userData),`ki-charge-orb:${placementId}:`,true)},[scene,placementId])
@@ -418,6 +422,7 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
 
  // Leaving mid-charge: everyone sees a fizzle.
  useEffect(()=>()=>{controller.cancel()},[controller])
+ useEffect(()=>()=>dropRec(linkOf(scene.userData),`ki-charge-orb:${placementId}:presence`),[scene,placementId])
  // This orb's beams leave the clash hub with it.
  useEffect(()=>()=>{hub.forget([...book.actions(),...book.trail()])},[hub,book])
 
@@ -545,6 +550,14 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    }
   }
   s.host=host;s.kind=kind
+  // tomo-link（不活性の場、link-kit/docs/spec-v0.1.md §5）：結界の中では気が練れない。
+  // 溜めはじめも溜めの途中も、溜めている本人の端末が取り消す（取り消しは全員に届き、全員の画面で不発になる）。
+  const tl=linkOf(scene.userData)
+  const nulled=isNullified(tl,s.orbPos.toArray(s.tlPos))
+  if(nulled&&owner&&owner.userId===st.localId&&owner.releasedAt==null)controller.cancel()
+  {const P=s.tlRec;P.id=`ki-charge-orb:${placementId}:presence`;P.placement=placementId;s.orbPos.toArray(P.pos)
+   P.holder=mine?st.localId??'':holderId??'';P.state=nulled?'nullified':owner?'active':'idle'
+   writeRec(tl,P)}
   link.palette=owner?paletteOf(owner.userId):mine?paletteOf(st.localId):held?paletteOf(holderId):DEFAULT_PALETTE
   link.ghostShow=host==='ghost'
   link.ghostLook=owner&&kind==='ghost'?look:null
@@ -658,6 +671,22 @@ function KiOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
        if(d<b.head)b.head=d;else s.kiCuts.delete(a)
       }
       if(b.tail>=b.head)b.active=false
+     }
+     // tomo-link（不活性の場、spec-v0.1 §5-2）：光線は結界の境界で止まり、そこで切れる。
+     // 見ている端末もそれぞれ同じ帳簿で判定する。いったん切れた光線は、結界が消えても伸び直さない。
+     if(b.active||s.nullCuts.has(a)){
+      s.beamOrigin.toArray(s.tlA)
+      s.tlB[0]=s.tlA[0]+s.beamDir.x*b.head;s.tlB[1]=s.tlA[1]+s.beamDir.y*b.head;s.tlB[2]=s.tlA[2]+s.beamDir.z*b.head
+      const hit=isNullified(tl,s.tlA)?s.tlA:entersNullify(tl,s.tlA,s.tlB,undefined,s.tlHit)
+      const prev=s.nullCuts.get(a)
+      if(hit||prev!==undefined){
+       const d=hit?Math.max(0,(hit[0]-s.tlA[0])*s.beamDir.x+(hit[1]-s.tlA[1])*s.beamDir.y+(hit[2]-s.tlA[2])*s.beamDir.z):Infinity
+       const at=Math.min(prev??Infinity,d)
+       s.nullCuts.set(a,at)
+       if(!a.cut)holdUntil(a,now+.02,true)
+       if(at<b.head)b.head=at
+       if(b.tail>=b.head)b.active=false
+      }
      }
      // VR: pushing my hands forward along the beam is a press.
      if(a.userId===st.localId&&(c.phase==='thrust'||c.phase==='beam')){

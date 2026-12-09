@@ -17,6 +17,7 @@ import {createMannequin} from './dev/mannequin'
 import {createLabGrab,LabHeldDriver,type LabGrab} from './dev/lab-grab'
 import {CameraPin,Scenery,parseCam} from './dev/scenery'
 import {DevVrmAvatar} from './dev/vrm-avatar'
+import {LabWard,labWard} from './dev/lab-ward'
 import {PvApp} from './pv/PvApp'
 import './style.css'
 
@@ -93,6 +94,8 @@ function Readback({bus,grab,pin}:{bus:ReturnType<typeof createDevEvents>|null;gr
    deliver:(senderId:string,payload:unknown,id=PLACEMENT)=>bus?.deliver(channelFor(id),senderId,payload),
    sent:()=>bus?.sent.map(s=>({...s}))??[],
    lab,VR_REACH,
+   /** キャンセラーの代役（tomo-link の不活性の場）：ward({on,x,z,radius}) */
+   ward:(o:Partial<typeof labWard>={})=>Object.assign(labWard,o),
    view(position:number[],target:number[]){pin.position.fromArray(position);pin.target.fromArray(target);pin.active=true},
    unpin(){pin.active=false},
    project(id:string){let r:any=null;scene.traverse(o=>{if(r||o.userData.id!==id)return;for(let n:Object3D|null=o;n;n=n.parent)if(!n.visible)return;r={...toScreen(o.getWorldPosition(new Vector3())),text:o.userData.interactionText,enabled:o.userData.enabled}});return r},
@@ -136,6 +139,7 @@ function LabApp(){
      {SECOND&&<ItemProvider id={PLACEMENT2} placedBy={null}><Item position={[2.2,0,-2.4]}/></ItemProvider>}
      {PREVIEW&&<PlacementStateProvider mode="preview"><ItemProvider id="ki-orb-preview" placedBy={null}><Item position={[1.2,0,-1.2]}/></ItemProvider></PlacementStateProvider>}
     </Suspense>
+    <LabWard/>
     <LabHeldDriver grab={grab} movementOf={movementOf}/>
     <CameraPin pin={pin}/>
     <LockOnClick/>
@@ -147,6 +151,8 @@ function LabApp(){
    <p>疑似プラットフォームで「持つ・使う・離す」を再現します。</p>
    <div className="row"><button onClick={()=>grab.grab(grabIdFor(PLACEMENT))}>持つ</button><button onClick={()=>grab.release()}>置く</button></div>
    <div className="row"><button onMouseDown={()=>grab.useStart()} onMouseUp={()=>grab.useEnd()}>使う（押し続ける）</button></div>
+   <div className="row"><button onClick={()=>Object.assign(labWard,{on:!labWard.on,x:0,z:-1})}>結界：自分のまわり</button>
+    <button onClick={()=>Object.assign(labWard,{on:!labWard.on,x:0,z:-9})}>結界：前方 9 m</button></div>
    <div className="row"><button onClick={()=>bus.deliver(channelFor(PLACEMENT),'remote-a',{v:1,t:'charge',...REMOTE_C})}>となりの人：練る</button>
     <button onClick={()=>{const r=lab.remotes[0],d=[-1,0,0];bus.deliver(channelFor(PLACEMENT),'remote-a',{v:1,t:'fire',...REMOTE_C,charge:.9,origin:[r.position.x-.55,1.2,r.position.z],dir:d})}}>放つ</button></div>
    {SECOND&&<div className="row"><button onClick={()=>{const r=lab.remotes[0],o=[r.position.x-.55,1.2,r.position.z],t=[0,1.2,-.4],d=t.map((x,i)=>x-o[i]),l=Math.hypot(...d);bus.deliver(channelFor(PLACEMENT2),'remote-a',{v:1,t:'fire',...REMOTE_C,charge:1,origin:o,dir:d.map(x=>x/l)})}}>となりの人：こちらへ撃つ（2個目）</button>
