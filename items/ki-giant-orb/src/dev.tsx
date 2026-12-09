@@ -167,7 +167,7 @@ function LabApp(){
    </Canvas>
   </XRiftProvider>
   {!CAM&&<aside className="panel" onPointerDown={e=>e.stopPropagation()}>
-   <strong>指先の大玉・検証ラボ</strong>
+   <strong>指天の大玉・検証ラボ</strong>
    <p>持って「使う」を押し続けて溜め、離して放つ。放った後に「使う」を押し続けると押しこむ。</p>
    <div className="row"><button onClick={()=>grab.grab(grabIdFor(PLACEMENT))}>持つ</button><button onClick={()=>grab.release()}>置く</button></div>
    <div className="row"><button onMouseDown={()=>{(window as any).__giant.find()?.unlockAudio();grab.useStart()}} onMouseUp={()=>grab.useEnd()}>使う（押し続けで溜める・放った後は押しこむ）</button></div>
