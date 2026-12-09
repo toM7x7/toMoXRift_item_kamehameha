@@ -25,6 +25,27 @@ export function beamEntry(pos,dir,len,br,c,r,out=[0,0,0]){
  return t
 }
 
+/**
+ * 止めている光線が玉の「本当の表面」に当たる点（見た目用：ぶつかる所の閃光と、かめはめはが光線の先を切る所）。
+ * 当たるかどうかの判定（beamEntry）は光線の太さと余裕を足した球で測るが、点まで太った球の上に置くと
+ * 閃光と光線の先が玉の手前に浮いて見える。光線の線が玉をかすめて外れたときは、線にいちばん近い表面の点
+ * （古い点に残すと、玉が放されるまで閃光と光線の先が取り残される）。out に点を書き、光線の根元からの距離を返す。
+ */
+export function surfaceContact(pos,dir,c,r,out=[0,0,0]){
+ const ox=pos[0]-c[0],oy=pos[1]-c[1],oz=pos[2]-c[2]
+ const b=ox*dir[0]+oy*dir[1]+oz*dir[2],cc=ox*ox+oy*oy+oz*oz-r*r,disc=b*b-cc
+ if(cc>0&&disc>=0){
+  const t=-b-Math.sqrt(disc)
+  if(t>=0){out[0]=pos[0]+dir[0]*t;out[1]=pos[1]+dir[1]*t;out[2]=pos[2]+dir[2]*t;return t}
+ }
+ // 線の上で中心にいちばん近い点から、中心を通って表面へ
+ const s=Math.max(0,-b)
+ let nx=ox+dir[0]*s,ny=oy+dir[1]*s,nz=oz+dir[2]*s,l=Math.hypot(nx,ny,nz)
+ if(l<1e-6){nx=-dir[0];ny=-dir[1];nz=-dir[2];l=1}
+ out[0]=c[0]+nx/l*r;out[1]=c[1]+ny/l*r;out[2]=c[2]+nz/l*r
+ return (out[0]-pos[0])*dir[0]+(out[1]-pos[1])*dir[1]+(out[2]-pos[2])*dir[2]
+}
+
 // --- 押し合い（C2） ---------------------------------------------------------------------------
 // 力は ki-link の共通の物差し（かめはめはの段 1〜3 ＋ 連打 1 回/秒ごとに 0.5、全力の連打で ＋3）。
 // 玉は光線の向きの線の上を、力の差で動く：光線が勝てば奥へ、玉が勝てば撃った人のほうへ。

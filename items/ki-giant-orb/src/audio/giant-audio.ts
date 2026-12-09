@@ -533,6 +533,9 @@ function nowMs():number{
  return typeof performance==='undefined'?Date.now():performance.now()
 }
 
+const GESTURES=['pointerdown','keydown','touchend'] as const
+const GESTURE_OPT={capture:true,passive:true} as const
+
 export class GiantAudio{
  private ctx:AudioContext|null=null
  private master:GainNode|null=null
@@ -549,6 +552,18 @@ export class GiantAudio{
  private point=new Vector3()
  private synthMs=0
  private lastError:string|null=null
+ private readonly onGesture=()=>this.unlock()
+
+ /**
+  * ページのどこかをクリック・キー・タッチした時点で音を始める（自分で持って撃たない、見ている人の画面でも鳴るように。
+  * 2026-12-09「大玉が第三者に聞こえない」。ブラウザーはその画面で人が操作するまで音を出させない）。
+  * 入室で既に操作していれば、すぐ始める。
+  */
+ constructor(){
+  if(typeof window==='undefined')return
+  for(const e of GESTURES)window.addEventListener(e,this.onGesture,GESTURE_OPT)
+  if((navigator as {userActivation?:{hasBeenActive:boolean}}).userActivation?.hasBeenActive)this.unlock()
+ }
 
  /** 最初のユーザー操作で全バッファとループ用ノードを作る。 */
  unlock():void{
@@ -596,7 +611,7 @@ export class GiantAudio{
 
     this.synthMs=nowMs()-started
    }catch(error:unknown){
-    this.dispose()
+    this.teardown()
     this.lastError=error instanceof Error?error.message:String(error)
     return
    }
@@ -877,6 +892,11 @@ export class GiantAudio{
  }
 
  dispose():void{
+  if(typeof window!=='undefined')for(const e of GESTURES)window.removeEventListener(e,this.onGesture,GESTURE_OPT)
+  this.teardown()
+ }
+
+ private teardown():void{
   const c=this.ctx
   this.ctx=null
 

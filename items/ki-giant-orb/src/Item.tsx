@@ -1,13 +1,13 @@
 import {Suspense,createContext,useCallback,useContext,useEffect,useMemo,useRef,useState,useSyncExternalStore,type ReactNode} from 'react'
 import {useFrame,useThree} from '@react-three/fiber'
 import {Grabbable,GrabbableContext,InstanceEventContext,Interactable,ViewpointContext,createDefaultGrabbableImplementation,useItem,usePlacementState,useUsers,type GrabUseEvent,type GrabbableContextValue,type InstanceEventContextValue,type PlayerMovement,type ViewpointContextValue} from '@xrift/world-components'
-import {AdditiveBlending,Color,Group,MeshBasicMaterial,SphereGeometry,Vector3,type Camera,type Object3D,type Scene} from 'three'
+import {AdditiveBlending,CanvasTexture,Color,Group,type Mesh,MeshBasicMaterial,SRGBColorSpace,type Sprite,SpriteMaterial,SphereGeometry,Vector3,type Camera,type Object3D,type Scene} from 'three'
 import {avatarPoint,validVec,vrHandsWorld} from './orb/anchors.mjs'
 import {createOrbClock} from './orb/clock.mjs'
 import {HOLD_REFRESH_S,createHolderBook} from './orb/holder.mjs'
 import {createGiantBook} from './giant/book.mjs'
 import {channelFor,createRateGate,grabIdFor,interactIdFor,makeEnd,makeGo,makeHold,makeStop,makeTug,readEvent} from './giant/channel.mjs'
-import {ballForce,beamEntry,beamForceOf,judgeEnd,judgeHold,tugEdges,tugStep} from './giant/clash.mjs'
+import {ballForce,beamEntry,beamForceOf,judgeEnd,judgeHold,surfaceContact,tugEdges,tugStep} from './giant/clash.mjs'
 import {createGiantController} from './giant/controller.mjs'
 import {BEAT_S,BOOM_S,FULL_S,STAGE_UP_AT,beatOf,boomRadius,heatOf,liftOf,radiusOf,sizeOf,stageOf} from './giant/rules.mjs'
 import {createGiantBridge,type GiantBridge,type PoseActor} from './giant-bridge'
@@ -26,6 +26,10 @@ export interface ItemProps{position?:[number,number,number];rotation?:[number,nu
 const ORB_HEIGHT=1.1
 const REST_TRANSFORM={position:{x:0,y:ORB_HEIGHT,z:0},rotation:{x:0,y:0,z:0}}
 const HIT_RADIUS=.3
+/** 置いてある玉の半径（m）と、強く脈打つ間隔（s）。 */
+const REST_R=.13,REST_BEAT_S=2.6
+/** 置いてある玉の明るさの揺れ（drawRest と RestOrb のにじむ光で同じ値）。 */
+const restBreath=(t:number)=>{const breath=.5+.5*Math.sin(t*2.1),ph=(t%REST_BEAT_S)/REST_BEAT_S;return {breath,beat:Math.exp(-ph*9),ph}}
 const AUTO_TEXT='大玉を掲げて放つ（おまかせ）'
 /** 骨が読めないときの指先の見当（アバター基準、目の高さ 1.5 m の単位）。 */
 const TIP_GUESS={right:.2,up:2.0,forward:.05}
@@ -60,7 +64,7 @@ const ViewCtx=ViewpointContext??createContext<ViewpointContextValue|null>(null)
 const GrabbableSafe=Grabbable??(({children}:{children:ReactNode})=><group position={[0,ORB_HEIGHT,0]}>{children}</group>)
 const noopSubscribe=()=>()=>{}
 
-interface RestLink{now:()=>number;hidden:boolean;bodyHeld:boolean}
+interface RestLink{now:()=>number;hidden:boolean;bodyHeld:boolean;/** 置いてある玉の中心と真下の地面（ワールド）。RestOrb が毎フレーム書く */pos:Vector3;ground:Vector3;seen:boolean;/** 本物の玉の描画（GiantVfx）が使えるか。使えないとき（プレビューなど）は簡単な球で描く */fx:boolean}
 type Act=NonNullable<ReturnType<ReturnType<typeof createGiantBook>['get']>>
 
 export function Item(props:ItemProps){return <Suspense fallback={null}><GiantOrb {...props}/></Suspense>}
@@ -75,7 +79,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const book=useMemo(()=>createGiantBook(),[])
  const rate=useMemo(()=>createRateGate(),[])
  const holders=useMemo(createHolderBook,[])
- const rest=useMemo<RestLink>(()=>({now:clock.now,hidden:false,bodyHeld:false}),[clock])
+ const rest=useMemo<RestLink>(()=>({now:clock.now,hidden:false,bodyHeld:false,pos:new Vector3(),ground:new Vector3(),seen:false,fx:false}),[clock])
  const localId=users.localUser?.id??null
  const latest=useRef({users,events,localId,preview,viewpoint,channel:ids.channel})
  latest.current={users,events,localId,preview,viewpoint,channel:ids.channel}
@@ -92,6 +96,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   /** 音を鳴らした印（技・玉ごと）。 */
   heard:new WeakMap<object,{stage:number;beat:number;thrown:boolean;push:number;buzz:number;crack:number;boom:boolean;fizzle:boolean}>(),
   look:{heat:0,pulse:0,intake:0,sink:0,seed:0,groundY:0,press:0,vx:0,vy:0,vz:0} as BallLook,
+  restLook:{heat:0,pulse:0,intake:0,sink:0,seed:.37,groundY:0,press:0,vx:0,vy:0,vz:0} as BallLook,
   /** 飛ぶ玉の前のフレームの位置（速度を測る）。 */
   prev:new WeakMap<object,{x:number;y:number;z:number;t:number;vx:number;vy:number;vz:number}>(),
   /** 爆発の跡（煙・破片・焦げ跡）。 */
@@ -107,6 +112,8 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   /** 玉ごとの、止めた光線を見失った時刻（judgeHold の覚え書き）。 */
   /** C4：押し合いの見た目（玉ごと、決着の瞬間の値をそのまま残す）。 */
   clashSnap:new WeakMap<object,{look:ClashLook;d0:number;hit:boolean;broke:boolean}>(),
+  /** この画面で、止めている光線が玉から外れている玉（持ち主が放すまでの間、光線を切らず閃光も出さない）。 */
+  kiSlip:new WeakSet<object>(),tmpHit:[0,0,0] as number[],
   kiMem:new WeakMap<object,{spent?:Set<string>;lostAt?:number|null;tug?:{vel?:number;since?:number};last?:number;sentAt?:number}>(),
  }),[])
  // ki-link：外したら自分の記録を消す
@@ -254,7 +261,16 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   quality.current=-1
   return()=>{g.remove(v.root);v.dispose();vfxRef.current=null;g.remove(pv.root);pv.dispose();pressRef.current=null;g.remove(ev.root);ev.dispose();earthRef.current=null;g.remove(cv.root);cv.dispose();clashRef.current=null}
  },[get,scene])
- useEffect(()=>{if(preview)return;const a=new GiantAudio();audioRef.current=a;return()=>{a.dispose();if(audioRef.current===a)audioRef.current=null}},[preview])
+ useEffect(()=>{
+  if(preview)return
+  const a=new GiantAudio();audioRef.current=a
+  // 見ているだけの人にも鳴らす：画面のどこかを押した時点で音を用意する（かめはめはと同じ）。
+  // 入室してからもう操作していれば今すぐ（あとから置かれた玉・VR の中で置かれた玉）
+  const gesture=()=>a.unlock()
+  for(const t of ['pointerdown','keydown','touchstart'])window.addEventListener(t,gesture,true)
+  if((navigator as Navigator&{userActivation?:{hasBeenActive?:boolean}}).userActivation?.hasBeenActive)a.unlock()
+  return()=>{for(const t of ['pointerdown','keydown','touchstart'])window.removeEventListener(t,gesture,true);a.dispose();if(audioRef.current===a)audioRef.current=null}
+ },[preview])
  useEffect(()=>()=>{controller.cancel()},[controller])
 
  const isPresent=useCallback((userId:string)=>userId===latest.current.localId||!!latest.current.users.getMovement?.(userId),[])
@@ -301,7 +317,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
    else if(b.held&&pr){R.speed=Math.hypot(pr.vx,pr.vy,pr.vz)}
    R.power=sizeOf(b.radius);R.push=owner&&owner.ball===b?pressAmount(owner,now):0;R.live=!lingering&&!b.result
    if(lingering)R.phase='boom'
-   R.by=b.held||b.result?b.heldBy:'';R.at=b.contact??R.dir;R.force=ballForce(sizeOf(b.radius),R.push);R.res=b.result||''
+   R.by=(b.held&&!s.kiSlip.has(b))||b.result?b.heldBy:'';R.at=b.contact??R.dir;R.force=ballForce(sizeOf(b.radius),R.push);R.res=b.result||''
    put(pre+R.owner+':'+R.shot)
   }
   for(const id of link.recs.keys())if(id.startsWith(pre)&&!ids.has(id))link.recs.delete(id)
@@ -313,11 +329,15 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
  const judgeStops=(now:number)=>{
   const st=latest.current,me=st.localId
   const beams=readKi(kiLinkOf(scene.userData),wallNow(),{kind:'beam',notItem:'ki-giant-orb'},s.kiBeams)
-  // どの画面でも：止まっている玉は、止めた光線が入る点を自分の画面の光線の記録から測り直す（かめはめははそこで先端を切る）
+  // どの画面でも：止まっている玉は、止めた光線が当たる点を自分の画面の光線の記録から測り直す（かめはめははそこで先端を切る）。
+  // 点は玉の本当の表面の上。光線がかすめて外れかけても、線にいちばん近い表面の点へ動かす（古い点に残さない）
   for(const x of book.balls()){
    if(!(x.held||x.rush)||x.boomAt!=null||!x.contact)continue
    const r=beams.find(r=>r.owner===x.heldBy)
-   if(r)beamEntry(r.pos,r.dir,Infinity,r.radius,x.pos,x.radius,x.contact)
+   if(!r)continue
+   surfaceContact(r.pos,r.dir,x.pos,x.radius,x.contact)
+   // 光線が（太さと余裕を入れても）玉に掛かっていない：持ち主が放すまで（最大 HOLD_GRACE_S＋届くまで）、光線はそのまま先へ
+   if(x.held&&beamEntry(r.pos,r.dir,Infinity,r.radius,x.pos,x.radius,s.tmpHit)==null)s.kiSlip.add(x);else s.kiSlip.delete(x)
   }
   if(!me)return
   const a=book.get(me),b=a?.ball;if(!a||!b||b.boomAt!=null)return
@@ -351,7 +371,7 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   const me=latest.current.localId
   for(const b of book.balls()){
    let c=s.clashSnap.get(b)
-   if(b.held&&b.contact&&b.boomAt==null){
+   if(b.held&&b.contact&&b.boomAt==null&&!s.kiSlip.has(b)){
     const r=s.kiBeams.find((r:any)=>r.owner===b.heldBy);if(!r)continue
     const owner=b.userId?book.get(b.userId):undefined,amt=owner&&owner.ball===b?pressAmount(owner,now):0
     const fb=beamForceOf(r),fo=ballForce(sizeOf(b.radius),amt),seed=seedOf(b.userId??'')
@@ -378,6 +398,17 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     }
    }
   }
+ }
+ /**
+  * 置いてある姿：本物の大玉と同じ描き方の、手のひらほどの気の玉。ゆっくり脈打ち、まわりの気を吸いこみ、
+  * ときどき強く脈打つ（溜めの段が上がる時の弾けの小さい版）。まわりのにじむ光は RestOrb の板。
+  */
+ const drawRest=(vfx:GiantVfx,now:number)=>{
+  const {breath,beat,ph:beatPh}=restBreath(now)
+  const L=s.restLook;L.heat=1.35+.25*breath+.9*beat;L.pulse=.35*breath+.65*beat;L.intake=.75+.25*breath;L.sink=0;L.press=0;L.vx=L.vy=L.vz=0;L.groundY=rest.ground.y
+  const r=REST_R*(1+.04*breath+.1*beat)
+  vfx.ball(rest.pos,r,L)
+  if(beatPh*REST_BEAT_S<BURST_S*.5)vfx.burst(rest.pos,r,2,beatPh*REST_BEAT_S)
  }
  /** 溜めている人の玉（と弾け・足元のオーラ）。 */
  const drawCharge=(vfx:GiantVfx,a:PoseActor,act:Act,now:number)=>{
@@ -458,7 +489,8 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
     if(!pr){pr={x:b.pos[0],y:b.pos[1],z:b.pos[2],t:now,vx:0,vy:0,vz:0};s.prev.set(b,pr)}
     const dt=now-pr.t
     if(dt>1e-4){const k=Math.min(1,dt/.08);pr.vx+=((b.pos[0]-pr.x)/dt-pr.vx)*k;pr.vy+=((b.pos[1]-pr.y)/dt-pr.vy)*k;pr.vz+=((b.pos[2]-pr.z)/dt-pr.vz)*k;pr.x=b.pos[0];pr.y=b.pos[1];pr.z=b.pos[2];pr.t=now}
-    L.vx=pr.vx;L.vy=pr.vy;L.vz=pr.vz
+    // 光線に止められている間は、動く向き（＝光線の向き）につぶさない（表面が光線から逃げて、ぶつかる所が浮いて見える）
+    if(b.held){L.vx=L.vy=L.vz=0}else{L.vx=pr.vx;L.vy=pr.vy;L.vz=pr.vz}
     s.center.fromArray(b.pos)
     const tr=amt*b.radius*PRESS_TREMBLE
     if(tr>0)s.center.add(s.tmp.set(Math.sin(now*61+1.3),Math.sin(now*53+.2),Math.sin(now*67+2.1)).multiplyScalar(tr))
@@ -499,6 +531,8 @@ function GiantOrb({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   judgeStops(now)
   writeKiLink(now)
   rest.hidden=held
+  rest.fx=!!vfx
+  if(vfx&&!held&&rest.seen)drawRest(vfx,now)
   vfx?.end();pv?.end();ev?.end();cv?.end();audio?.end()
 
   const isBusy=st.localId?book.stateOf(st.localId)!=='idle':false
@@ -544,25 +578,39 @@ function seedOf(id:string){let h=2166136261;for(let i=0;i<id.length;i++){h^=id.c
 /** 置いてある姿：赤橙の小さな太陽が浮かぶ。持たれている間は隠れる（指先に灯る）。 */
 function RestOrb({link,autoId,enabled,onAuto}:{link:RestLink;autoId:string;enabled:boolean;onAuto:()=>void}){
  const bob=useRef<Group>(null)
+ const simple=useRef<(Mesh|null)[]>([null,null]),glow=useRef<Sprite>(null)
  const parts=useMemo(()=>{
   const core=new SphereGeometry(.1,24,16),halo=new SphereGeometry(.17,24,16)
   const coreMat=new MeshBasicMaterial({color:new Color('#ecd8ff'),toneMapped:false})
+  // にじむ光：中心が白っぽい紫から外へ消える丸い板（いつもカメラを向く）
+  const cv=document.createElement('canvas');cv.width=cv.height=128
+  const cx=cv.getContext('2d')
+  if(cx){const gr=cx.createRadialGradient(64,64,0,64,64,64);gr.addColorStop(0,'rgba(235,205,255,.9)');gr.addColorStop(.18,'rgba(176,110,255,.55)');gr.addColorStop(.45,'rgba(120,60,255,.16)');gr.addColorStop(1,'rgba(90,40,255,0)');cx.fillStyle=gr;cx.fillRect(0,0,128,128)}
+  const glowTex=new CanvasTexture(cv);glowTex.colorSpace=SRGBColorSpace
+  const glowMat=new SpriteMaterial({map:glowTex,transparent:true,blending:AdditiveBlending,depthWrite:false,toneMapped:false})
   const haloMat=new MeshBasicMaterial({color:new Color('#9a46ff'),transparent:true,opacity:.3,blending:AdditiveBlending,depthWrite:false,toneMapped:false})
-  return {core,halo,coreMat,haloMat}
+  return {core,halo,coreMat,haloMat,glowTex,glowMat}
  },[])
- useEffect(()=>()=>{parts.core.dispose();parts.halo.dispose();parts.coreMat.dispose();parts.haloMat.dispose()},[parts])
+ useEffect(()=>()=>{parts.core.dispose();parts.halo.dispose();parts.coreMat.dispose();parts.haloMat.dispose();parts.glowTex.dispose();parts.glowMat.dispose()},[parts])
  useFrame(()=>{
   const g=bob.current;if(!g)return
   const t=link.now()
   g.visible=!link.hidden
   if(link.bodyHeld)g.position.set(0,0,0);else g.position.set(.008*Math.sin(t*.7),.03*Math.sin(t*1.25),.008*Math.cos(t*.55))
+  g.updateWorldMatrix(true,false);g.getWorldPosition(link.pos)
+  link.ground.copy(link.pos);link.ground.y-=ORB_HEIGHT+g.position.y;link.seen=true
+  // 本物の玉の描き方が使えるなら、簡単な球は隠す（当たりの球は残す）
+  simple.current.forEach(m=>{if(m)m.visible=!link.fx})
+  const gl=glow.current
+  if(gl){const {breath,beat}=restBreath(t);gl.visible=link.fx;gl.scale.setScalar(.62+.06*breath+.18*beat);parts.glowMat.opacity=.45+.2*breath+.35*beat}
   parts.haloMat.opacity=.26+.08*Math.sin(t*4)
  })
  return <group ref={bob}>
   <Interactable id={autoId} interactionText={AUTO_TEXT} enabled={enabled} onInteract={onAuto}>
    <mesh name="ki-giant-hit"><sphereGeometry args={[HIT_RADIUS,24,16]}/><meshBasicMaterial colorWrite={false} depthWrite={false} transparent opacity={0}/></mesh>
   </Interactable>
-  <mesh geometry={parts.core} material={parts.coreMat}/>
-  <mesh geometry={parts.halo} material={parts.haloMat}/>
+  <mesh ref={m=>{simple.current[0]=m}} geometry={parts.core} material={parts.coreMat}/>
+  <mesh ref={m=>{simple.current[1]=m}} geometry={parts.halo} material={parts.haloMat}/>
+  <sprite ref={glow} material={parts.glowMat} visible={false} renderOrder={-1}/>
  </group>
 }

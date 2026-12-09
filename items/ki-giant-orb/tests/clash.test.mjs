@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {BEAM_HIT_PAD,BLOWN_M,HOLD_GRACE_S,beamEntry,judgeEnd,judgeHold} from '../src/giant/clash.mjs'
+import {BEAM_HIT_PAD,BLOWN_M,HOLD_GRACE_S,beamEntry,judgeEnd,judgeHold,surfaceContact} from '../src/giant/clash.mjs'
 import {DRAW_BOOM_SCALE,HOLD_MAX_S,HOLD_SLACK_S,MAX_FLIGHT_S,RUSH_BALL_MPS,RUSH_BLOWN_MPS,advanceFlight,createFlight,cruiseSpeed,endFlight,holdFlight} from '../src/giant/rules.mjs'
 import {makeEnd,makeGo,makeStop,readEvent} from '../src/giant/channel.mjs'
 import {createGiantBook} from '../src/giant/book.mjs'
@@ -270,4 +270,22 @@ test('ki-link carries the result only with who it was against', ()=>{
  assert.equal(writeKi(link,{...base,by:'kame',res:'beam'}).res,'beam')
  assert.equal(writeKi(link,{...base,by:'',res:'beam'}).res,'')
  assert.equal(writeKi(link,{...base,by:'kame',res:'win'}).res,'')
+})
+
+test('surfaceContact puts the clash point on the real surface, not the padded hit sphere',()=>{
+ const out=[0,0,0],t=surfaceContact([20,0,0],[-1,0,0],[0,0,0],5,out)
+ assert.ok(Math.abs(t-15)<1e-9);assert.deepEqual(out.map(x=>+x.toFixed(9)),[5,0,0])
+ // off-centre but still on the ball: the entry point, on the surface
+ surfaceContact([20,3,0],[-1,0,0],[0,0,0],5,out)
+ assert.ok(Math.abs(Math.hypot(...out)-5)<1e-9);assert.ok(Math.abs(out[1]-3)<1e-9)
+})
+
+test('surfaceContact follows a beam that slides off the ball edge instead of staying behind',()=>{
+ const out=[0,0,0]
+ // the line passes 6 m from a 5 m ball: the surface point nearest the line, straight towards it
+ const t=surfaceContact([20,6,0],[-1,0,0],[0,0,0],5,out)
+ assert.deepEqual(out.map(x=>+x.toFixed(9)),[0,5,0]);assert.ok(Math.abs(t-20)<1e-9)
+ // the beam origin inside the ball: still a point on the surface
+ surfaceContact([1,0,0],[-1,0,0],[0,0,0],5,out)
+ assert.ok(Math.abs(Math.hypot(...out)-5)<1e-9)
 })
