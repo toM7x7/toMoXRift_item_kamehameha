@@ -49,20 +49,27 @@ export function controlPoint(shot,end,out=[0,0,0]){
  return out
 }
 
+/** A bullet leaves the palm at this share of its size and reaches full size after GROW_M metres (v6). */
+export const GROW_FROM=.3,GROW_M=2
+/** Full radius (m) of a bullet: v6 (2026-12-07, the user: bigger) about a metre across, the finisher ~2.5 m. */
+export const radiusOf=shot=>shot.finish?.95+.15*Math.min(2,shot.power):(.32+.12*Math.min(1.4,shot.power))*(shot.grade==='early'?.7:1)
+
 /**
  * State of a bullet at `now` (writes into `out`, no garbage).
  * phase: 'flight' (pos/dir valid) → 'impact' (at the landing point) → 'done'.
+ * end: fly here instead of the shot's own landing point (a clash point; the path follows it while it moves).
  */
-export function bulletAt(shot,now,out){
+export function bulletAt(shot,now,out,end=null){
  out??={phase:'done',pos:[0,0,0],dir:[0,0,-1],u:0,age:0,impactAge:0,radius:0,tail:0,alpha:0,end:[0,0,0],ctrl:[0,0,0]}
  const age=now-shot.t
  out.age=age
- landing(shot,out.end);controlPoint(shot,out.end,out.ctrl)
+ if(end){out.end[0]=end[0];out.end[1]=end[1];out.end[2]=end[2]}else landing(shot,out.end)
+ controlPoint(shot,out.end,out.ctrl)
  const T=Math.max(.08,dist(shot.origin,out.end)/speedOf(shot))
  if(age<0){out.phase='done';return out}
  const P=shot.power,big=shot.finish?1:0
- // The orb itself flies: as big as the palm orb that covers the hand (2026-12-06), weak shots smaller.
- out.radius=big?.6+.1*P:(.22+.06*Math.min(1.4,P))*(shot.grade==='early'?.7:1)
+ // The orb itself flies, swelling out of the palm over the first metres (in first person it would fill the view).
+ out.radius=radiusOf(shot)*Math.min(1,GROW_FROM+(1-GROW_FROM)*Math.max(0,age)*speedOf(shot)/GROW_M)
  if(age<T){
   const u=age/T,o=shot.origin,c=out.ctrl,e=out.end,a=(1-u)*(1-u),b=2*(1-u)*u,d=u*u
   out.phase='flight';out.u=u
@@ -72,7 +79,7 @@ export function bulletAt(shot,now,out){
   const tl=Math.hypot(tx,ty,tz)||1;out.dir[0]=tx/tl;out.dir[1]=ty/tl;out.dir[2]=tz/tl
   // The tail grows in the first metres (it leaves the palm) and with the tier.
   const tierTail=[0,.35,.7,1.05,1.45][shot.tier??1]??.7
-  out.tail=Math.min(age*speedOf(shot),(big?1.8:.4+tierTail+.35*P))
+  out.tail=Math.min(age*speedOf(shot),1.3*(big?1.8:.4+tierTail+.35*P))
   out.alpha=(shot.grade==='early'?.55+.25*Math.sin(age*90):1)*(IMPACTS?1:Math.min(1,(1-u)/FADE_U))
   out.impactAge=0
   return out

@@ -6,7 +6,7 @@ import {copyFileSync,existsSync,mkdirSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 const root=resolve(import.meta.dirname,'..'),out=join(root,'output');mkdirSync(out,{recursive:true})
 const exe=join(process.env.LOCALAPPDATA??'','ms-playwright','chromium-1243','chrome-win64','chrome.exe')
-const browser=await chromium.launch({executablePath:existsSync(exe)?exe:undefined,args:['--use-angle=d3d11','--ignore-gpu-blocklist','--enable-gpu']})
+const browser=await chromium.launch({executablePath:existsSync(exe)?exe:undefined,args:['--mute-audio','--use-angle=d3d11','--ignore-gpu-blocklist','--enable-gpu']})
 const page=await browser.newPage({viewport:{width:512,height:512},deviceScaleFactor:1})
 const cam=process.env.CAM??'1.25,1.55,1.5,-0.35,1.05,-7'
 await page.goto(`http://127.0.0.1:5349/?lab&vrm=${encodeURIComponent(join(root,'dev-assets','mannequin.glb'))}&cam=${cam}`)

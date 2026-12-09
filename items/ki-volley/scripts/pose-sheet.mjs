@@ -13,7 +13,7 @@ const NOVFX=process.argv.includes('--novfx')
 const ids=process.argv.slice(2).filter(a=>!a.startsWith('--'));const list=ids.length?ids:['A01','A02','A03']
 const VIEWS={front:[[0,1.35,-2.4],[0,1.1,0]],side:[[2.4,1.35,-.2],[0,1.1,-.2]],back:[[1.6,1.6,1.8],[0,1.1,-.3]],close:[[.55,1.35,-1.05],[0,1.1,-.2]]}
 const exe=join(process.env.LOCALAPPDATA??'','ms-playwright','chromium-1243','chrome-win64','chrome.exe')
-const browser=await chromium.launch({executablePath:existsSync(exe)?exe:undefined,args:['--use-angle=d3d11','--ignore-gpu-blocklist','--enable-gpu']})
+const browser=await chromium.launch({executablePath:existsSync(exe)?exe:undefined,args:['--mute-audio','--use-angle=d3d11','--ignore-gpu-blocklist','--enable-gpu']})
 for(const id of list){
  const page=await browser.newPage({viewport:{width:420,height:420},deviceScaleFactor:1})
  await page.goto(`http://127.0.0.1:5349/?lab&vrm=${encodeURIComponent(BODIES[id])}&cam=0,1.35,-2.4,0,1.1,0`)

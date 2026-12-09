@@ -4,7 +4,15 @@
 //   /?lab        lab harness: simulated platform grab, remote events, fixed camera. Used by scripts/capture.mjs.
 //   ?cam=x,y,z,tx,ty,tz   fixed camera      ?fp   lab: the local view is first person
 //   ?vrm=<path> / ?vrm2=<path>   a local VRM stands in for the local / remote avatar
-import {StrictMode,Suspense,useEffect,useMemo,useRef} from 'react'
+import * as React from 'react'
+import * as ReactDOM from 'react-dom'
+import * as ReactDOMClient from 'react-dom/client'
+import * as JsxRuntime from 'react/jsx-runtime'
+import * as THREE from 'three'
+import * as Fiber from '@react-three/fiber'
+import * as Rapier from '@react-three/rapier'
+import * as WorldComponents from '@xrift/world-components'
+import {StrictMode,Suspense,useEffect,useMemo,useRef,useState,type ComponentType} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Canvas,useFrame,useThree} from '@react-three/fiber'
 import {CuboidCollider,RigidBody} from '@react-three/rapier'
@@ -20,6 +28,10 @@ import './style.css'
 
 const params=new URLSearchParams(location.search)
 const VRM=params.get('vrm'),VRM2=params.get('vrm2')
+// ?lab&kame: also load the kamehameha (ki-charge-orb `vite build --mode lab`, output/lab-remote) for the beam clash (v7).
+const KAME=params.has('kame')
+const KAME_PLACEMENT='kame-one',KAME_POS:[number,number,number]=[-1.6,0,-1.2]
+declare const __KAME_REMOTE__:string
 const LAB=params.has('lab'),FP=params.has('fp'),CAM=parseCam(params.get('cam'))
 const PLACEMENT='ki-volley-one',SDK_ITEM_ID='00000000-0000-4000-8000-0000000000c9'
 const ITEM_POS:[number,number,number]=[1.2,0,-1.2]
@@ -72,6 +84,11 @@ function Readback({bus,grab,pin}:{bus:ReturnType<typeof createDevEvents>|null;gr
    setTimeScale:(x:number)=>find()?.clock.setScale(x),freeze:()=>find()?.clock.freeze(),advance:(dt:number)=>find()?.clock.advance(dt),run:()=>find()?.clock.run(),now:()=>find()?.clock.now(),
    grab:grab&&{grab:()=>grab.grab(grabIdFor(PLACEMENT)),release:()=>grab.release(),useStart:()=>grab.useStart(),useEnd:()=>grab.useEnd(),setMode:(m:'pc'|'vr')=>grab.setMode(m),remoteHold:(u:string|null)=>grab.remoteHold(grabIdFor(PLACEMENT),u),state:()=>grab.state()},
    deliver:(senderId:string,payload:unknown)=>bus?.deliver(channelFor(PLACEMENT),senderId,payload),
+   /** Deliver to any channel (the kamehameha's 'ki-orb:v1:kame-one' with ?kame). */
+   deliverTo:(channel:string,senderId:string,payload:unknown)=>bus?.deliver(channel,senderId,payload),
+   /** The kamehameha loaded with ?kame (its development hooks), and the scene's ki-link ledger. */
+   kame:()=>{let f:any=null;scene.traverse(o=>{if(!f&&o.userData.kiOrbDev?.placementId===KAME_PLACEMENT)f=o.userData.kiOrbDev});return f},
+   kiLink:()=>{const l=(scene.userData as any)['xriftKiLink:v1'];return l?[...l.recs.values()].map((r:any)=>({...r,pos:[...r.pos],dir:[...r.dir],at:[...r.at]})):[]},
    sent:()=>bus?.sent.map(x=>({...x}))??[],
    lab,view(p:number[],t:number[]){pin.position.fromArray(p);pin.target.fromArray(t);pin.active=true},unpin(){pin.active=false},
    scene,camera,gl,
@@ -81,6 +98,26 @@ function Readback({bus,grab,pin}:{bus:ReturnType<typeof createDevEvents>|null;gr
   return()=>{delete (window as any).__volley}
  },[scene,camera,gl,bus,grab,pin,advanceLoop])
  return null
+}
+
+/**
+ * Load another item's remoteEntry.js the way the XRift host does (the giant orb's lab does the same): the shared
+ * modules are this page's own, so both items share one scene and one set of contexts.
+ */
+const provide=(version:string,module:unknown)=>({[version]:{get:()=>Promise.resolve(()=>module),loaded:true,from:'volley-lab'}})
+async function loadRemote(url:string):Promise<ComponentType<{position?:[number,number,number]}>>{
+ const scope={react:provide(React.version,React),'react/jsx-runtime':provide(React.version,JsxRuntime),'react-dom':provide(React.version,ReactDOM),'react-dom/client':provide(React.version,ReactDOMClient),
+  three:provide(`0.${THREE.REVISION}.0`,THREE),'@react-three/fiber':provide('9.5.0',Fiber),'@react-three/rapier':provide('2.2.0',Rapier),'@xrift/world-components':provide('0.64.0',WorldComponents)}
+ const c=await import(/* @vite-ignore */ url)
+ await c.init(scope)
+ const m=(await c.get('./Item'))()
+ return m.Item??m.default
+}
+function KameRemote(){
+ const [Kame,setKame]=useState<ComponentType<{position?:[number,number,number]}>|null>(null)
+ useEffect(()=>{let live=true;loadRemote(__KAME_REMOTE__).then(C=>{if(live)setKame(()=>C)},e=>{console.error('[kame] load failed',e);(window as any).__kameError=String(e)});return()=>{live=false}},[])
+ if(!Kame)return null
+ return <Suspense fallback={null}><ItemProvider id={KAME_PLACEMENT} placedBy={null}><Kame position={KAME_POS}/></ItemProvider></Suspense>
 }
 
 function LabApp(){
@@ -103,6 +140,7 @@ function LabApp(){
     <LabAvatars/>
     <Suspense fallback={null}><ItemProvider id={PLACEMENT} placedBy={null}><Item position={ITEM_POS}/></ItemProvider></Suspense>
     <LabHeldDriver grab={grab} movementOf={movementOf}/>
+    {KAME&&<KameRemote/>}
     {FP?<FirstPersonCam/>:<CameraPin pin={pin}/>}
     <Readback bus={bus} grab={grab} pin={pin}/>
    </Canvas>

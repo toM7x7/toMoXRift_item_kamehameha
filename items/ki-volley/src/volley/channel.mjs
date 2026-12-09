@@ -25,6 +25,18 @@ export function makeShot({hand,grade,combo,power,origin,target,seq,finish=false}
  return p
 }
 export const makeHold=on=>({v:1,t:'hold',on:!!on})
+const RESULTS=new Set(['on','win','lose','draw'])
+/** The referee's clash state (v6): the foe, where the point is (0 at the referee's hands, 1 at the foe's), how it stands. */
+export function makeClash(foe,p,r){
+ if(typeof foe!=='string'||!foe||foe.length>200||!finite(p)||!RESULTS.has(r))return null
+ return {v:1,t:'clash',foe,p:round(Math.max(0,Math.min(1,p)),4),r}
+}
+
+/** v7: the volley owner's clash against `by`'s kamehameha beam (shot = that beam's id in ki-link): d m along the beam. */
+export function makeBeamClash(by,shot,d,r){
+ if(typeof by!=='string'||!by||by.length>200||typeof shot!=='string'||shot.length>64||!finite(d)||!RESULTS.has(r))return null
+ return {v:1,t:'beam',by,shot,d:round(Math.max(0,Math.min(200,d)),3),r}
+}
 
 /**
  * Validate a received instance event ({payload,senderId}). senderId comes from the server.
@@ -36,6 +48,16 @@ export function readEvent(event){
  if(typeof senderId!=='string'||!senderId||senderId.length>200)return null
  if(!payload||typeof payload!=='object'||payload.v!==1)return null
  if(payload.t==='hold')return typeof payload.on==='boolean'?{senderId,t:'hold',on:payload.on}:null
+ if(payload.t==='beam'){
+  const {by,shot,d,r}=payload
+  if(typeof by!=='string'||!by||by.length>200||by===senderId||typeof shot!=='string'||shot.length>64||!finite(d)||d<0||d>200||!RESULTS.has(r))return null
+  return {senderId,t:'beam',by,shot,d,r}
+ }
+ if(payload.t==='clash'){
+  const {foe,p,r}=payload
+  if(typeof foe!=='string'||!foe||foe.length>200||foe===senderId||!finite(p)||p<0||p>1||!RESULTS.has(r))return null
+  return {senderId,t:'clash',foe,p,r}
+ }
  if(payload.t!=='shot'&&payload.t!=='finish')return null
  const origin=readVec(payload.origin),target=readVec(payload.target)
  if(!origin||!target||!finite(payload.power)||payload.power<0||payload.power>3.001||!finite(payload.combo)||!finite(payload.seq))return null

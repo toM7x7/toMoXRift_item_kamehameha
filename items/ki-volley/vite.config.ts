@@ -32,7 +32,8 @@ export default defineConfig(({mode})=>({
  ],
  resolve:{dedupe:['react','react-dom','three','@react-three/fiber','@react-three/drei','@xrift/world-components']},
  // Dev only: ?vrm= reads a local avatar from the pose lab through /@fs/ (never copied into public/).
- server:{fs:{allow:['.','../../lab/xrift-avatar-pose-control/vrm']}},
+ server:{fs:{allow:['.','../../lab/xrift-avatar-pose-control/vrm','../ki-charge-orb/output/lab-remote']}},
  build:{target:'esnext',minify:false,assetsDir:'',...(mode==='item'?{rollupOptions:{input:'./src/item-entry.ts'}}:{})},
- define:{global:'globalThis'},
+ // Dev lab ?kame: the kamehameha's lab build (ki-charge-orb `vite build --mode lab`) read through /@fs/.
+ define:{global:'globalThis',__KAME_REMOTE__:JSON.stringify('/@fs'+decodeURIComponent(new URL('../ki-charge-orb/output/lab-remote/remoteEntry.js',import.meta.url).pathname))},
 }))

@@ -11,7 +11,9 @@ export function speedOf(shot:S):number
 export function landing(shot:S,out?:number[]):number[]
 export function flightTime(shot:S):number
 export function controlPoint(shot:S,end:number[],out?:number[]):number[]
-export function bulletAt(shot:S,now:number,out?:BulletState):BulletState
+export const GROW_FROM:number,GROW_M:number
+export function radiusOf(shot:S):number
+export function bulletAt(shot:S,now:number,out?:BulletState,end?:ArrayLike<number>|null):BulletState
 export function shotDoneAt(shot:S):number
 export function puffCount(shot:S):number
 export function puffAt(shot:S,k:number,now:number,out?:PuffState):PuffState
