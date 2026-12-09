@@ -85,7 +85,20 @@ export class VolleyAudio{
  /** Plays started, by sound (development report). */
  private played:Record<string,number>={}
  report(){return {unlocked:!!this.ctx&&this.ctx.state==='running',buffers:this.buffers.size,files:[...this.files.keys()],hum:!!this.hum,live:this.live,played:{...this.played},room:!!this.room}}
- /** On a user gesture (use / press / おまかせ). */
+ /**
+  * Start on any gesture on the page, not only on using this item: a watcher never presses anything of ours, and the
+  * browser lets a page start sound only after the person clicked or pressed a key there (v10: "a third person heard
+  * nothing"). If the page already had a gesture (entering the world), start now. Returns the cleanup.
+  */
+ armOnGesture(){
+  const go=()=>this.unlock()
+  const opt={capture:true,passive:true} as const
+  const evs=['pointerdown','keydown','touchend'] as const
+  for(const e of evs)window.addEventListener(e,go,opt)
+  if((navigator as {userActivation?:{hasBeenActive:boolean}}).userActivation?.hasBeenActive)this.unlock()
+  return()=>{for(const e of evs)window.removeEventListener(e,go,opt)}
+ }
+ /** On a user gesture (use / press / おまかせ / any gesture on the page). */
  unlock(){
   if(!this.ctx){
    const AC=(globalThis as {AudioContext?:typeof AudioContext}).AudioContext

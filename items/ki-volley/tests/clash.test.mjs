@@ -233,3 +233,71 @@ test('ki-link is the same file as the giant orb and the kamehameha carry', () =>
   if(existsSync(u))assert.equal(readFileSync(u,'utf8'),here,other)
  }
 })
+
+// --- v10: against the finger giant orb (its own rules, read from the sibling item when it is there) ----------------
+import {existsSync as _exists} from 'node:fs'
+const GIANT=new URL('../../ki-giant-orb/src/giant/clash.mjs',import.meta.url)
+const giant=_exists(GIANT)?await import(GIANT.href):null
+
+/**
+ * u1 volleys toward -z from z=0. u2's giant orb (radius r, force from size and press) flies toward +z from z=-18 at
+ * 6 m/s. The orb's owner side runs the giant orb's judgeHold / tugStep / judgeEnd against the volley's ledger streams.
+ */
+function orbDuel({power,every,until=Infinity,size,press=0,r=2,T=10}){
+ const hub=createClashHub(),book=createVolleyBook();hub.register(book)
+ const ball={userId:'u2',t0:0,pos:[0,1.3,-18],radius:r,held:false,heldBy:null,heldAt:null,result:null,boomAt:null,contact:null}
+ const mem={},link=kiLinkOf({}),log=[]
+ let next=0,seq=0,shotHits=0,res=null,last=null
+ for(let now=0;now<T;now+=1/60){
+  if(now>=next&&now<until){book.add('u1',now,{hand:++seq%2?'left':'right',grade:'just',combo:12,power,origin:A.origin,target:A.target,seq});next=now+every}
+  // The orb's screen: the volley's streams as beams.
+  const streams=hub.kiStreams(now)
+  if(!ball.held&&!ball.result)ball.pos[2]+=6/60
+  const d=giant.judgeHold(ball,streams,now,mem)
+  if(d?.t==='stop'){ball.held=true;ball.heldBy=d.by;ball.heldAt=now;ball.contact=d.at;log.push(['stop',+now.toFixed(2)])}
+  else if(d?.t==='go'){ball.held=false;ball.heldBy=null;log.push(['go',+now.toFixed(2)])}
+  if(ball.held&&!ball.result){
+   const s=streams.find(x=>x.owner===ball.heldBy)
+   const tug=s?giant.tugStep(ball,s,giant.ballForce(size,press),1/60,now,mem.tug??(mem.tug={})):null
+   if(s)giant.beamEntry(s.pos,s.dir,Infinity,s.radius,ball.pos,ball.radius,ball.contact)
+   const e=giant.judgeEnd(ball,s??null,tug?.edge??null,now)
+   if(e){ball.result=e.r;log.push(['end',e.r,+now.toFixed(2)])}
+  }
+  writeKi(link,{id:'ki-giant-orb:p:u2:0',item:'ki-giant-orb',kind:'ball',owner:'u2',placement:'p',shot:'0',phase:'fly',pos:[...ball.pos],dir:[0,0,1],len:0,radius:ball.radius,speed:6,power:size,push:press,live:!ball.result,hue:null,by:ball.held||ball.result?ball.heldBy:'',at:ball.contact??[0,0,0],res:ball.result??'',force:giant.ballForce(size,press)},now)
+  hub.step(now,'u1',now,[],readKi(link,now,{kind:'ball',notItem:'ki-volley'}))
+  for(const p of hub.drainPops())if(p.kind==='hit')shotHits++
+  const c=hub.clashes()[0];if(c?.result&&!res)res=c.result;if(c)last=c
+  book.prune(now)
+ }
+ return {log,hits:shotHits,ball,res,clash:last}
+}
+
+test('giant orb: the volley is a beam on the ledger (force from the shots fired)', () => {
+ const hub=createClashHub(),book=createVolleyBook();hub.register(book)
+ for(let i=0;i<7;i++)book.add('u1',i*.16,{hand:i%2?'left':'right',grade:'just',combo:12,power:1.4,origin:A.origin,target:A.target,seq:i+1})
+ hub.step(1,'u1',1)
+ const [s]=hub.kiStreams(1)
+ assert.equal(s.kind,'beam');assert.equal(s.item,'ki-volley');assert.equal(s.owner,'u1');assert.ok(s.live)
+ assert.ok(s.force>3&&s.force<5,`force ${s.force}`);assert.ok(s.len>5,`len ${s.len}`)
+ assert.deepEqual(s.dir.map(v=>+v.toFixed(3)),[0,0,-1])
+})
+
+test('giant orb: a full-tier volley stops a small orb and blows it away', {skip:!giant}, () => {
+ const r=orbDuel({power:1.4,every:.16,size:0,r:1.2})
+ assert.equal(r.log[0][0],'stop')
+ assert.deepEqual(r.log.find(x=>x[0]==='end')?.[1],'beam')
+ assert.ok(r.hits>5,`bursts at the orb: ${r.hits}`)
+ assert.equal(r.res,'a')
+})
+
+test('giant orb: a full orb pressed home rolls over a first-tier volley', {skip:!giant}, () => {
+ const r=orbDuel({power:.75,every:.34,size:1,press:1,r:4})
+ assert.equal(r.log.find(x=>x[0]==='end')?.[1],'ball')
+ assert.equal(r.res,'b')
+})
+
+test('giant orb: stop firing and the orb goes on', {skip:!giant}, () => {
+ const r=orbDuel({power:1,every:.25,size:.5,r:2.5,until:2.2,T:5})
+ assert.deepEqual(r.log.map(x=>x[0]).slice(0,2),['stop','go'])
+ assert.ok(r.clash==null||r.clash.released,'the volley lets go too')
+})

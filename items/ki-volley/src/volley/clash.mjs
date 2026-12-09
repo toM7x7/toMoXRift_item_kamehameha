@@ -78,6 +78,17 @@ export const beamForceOf=r=>r.force>0?r.force:1+2*(r.power||0)+3*(r.push||0)
 /** Force of a volley from its shots (each {t, push}) in the last FORCE_WINDOW_S. */
 export function volleyForceOf(hits,now){let s=0;for(const h of hits)if(now-h.t>=0&&now-h.t<=FORCE_WINDOW_S)s+=h.push;return VOLLEY_FORCE_K*s}
 
+// --- Against the finger giant orb (v10, 2026-12-09, user: "make the volley work with 指天の大玉") -------------------
+// The giant orb (ki-giant-orb) already stops, tugs and settles against any 'beam' record in the ki-link ledger, deciding
+// on its owner's screen. So every screen writes each fresh volley stream as a beam (kiStreams): origin, direction, how
+// far the bullets got, and the volley's force. When the orb holds a stream (its ball record names the shooter in `by`,
+// the contact point in `at`), that shooter's bullets fly into the contact point and burst there; the result is the
+// orb's ('beam' = the volley pushed it away, 'ball' = the orb reached the shooter, 'draw').
+/** The stream's thickness in the ledger (m, about a bullet). */
+export const STREAM_R=.45
+/** The volley's colour for the other item's look (hue, degrees). */
+export const STREAM_HUE=46
+
 /** Shots fired this long before a clash opened are drawn into it too (they are already on their way). */
 const PULL_IN_S=1
 
@@ -135,14 +146,19 @@ export function createClashHub(){
  const findBeam=(volley,beamOwner)=>{const k=beamKey(volley,beamOwner);return clashes.find(c=>c.key===k)??null}
  /** Beams (owner|shot) that already had their clash: one beam is caught once (as with the giant orb). */
  const spent=new Set()
+ /** Every player's shots fired lately ({t, push}), for the force on the ledger (the book drops a shot once it landed). */
+ const fired=new Map(),firedSeen=new WeakSet()
+ /** Each player's current stream: when it began (its id in the ledger) and its latest shot. */
+ const runs=new Map()
+ const forceOf=(userId,now)=>volleyForceOf(fired.get(userId)??[],now)
  const liveOf=userId=>clashes.find(c=>!c.result&&(c.a===userId||c.b===userId))??null
  const allShots=function*(){for(const b of books)yield* b.shots()}
 
  /** Each firing player's stream: the latest fresh shot not in a clash, and how far their bullets got. */
- function streams(now){
+ function streams(now,withOrb=false){
   const map=new Map()
   for(const s of allShots()){
-   if(s.clash||!(now-s.t<=STREAM_FRESH_S)||now<s.t)continue
+   if(s.clash&&!(withOrb&&s.clash.c.kind==='orb')||!(now-s.t<=STREAM_FRESH_S)||now<s.t)continue
    let r=map.get(s.userId)
    if(!r){r={userId:s.userId,shot:s,origin:s.origin,dir:[0,0,-1],head:0};map.set(s.userId,r)}
    if(s.t>=r.shot.t)r.shot=s
@@ -168,7 +184,7 @@ export function createClashHub(){
  /** Draw this clash's players' bullets (fired since it opened, or still flying) into it. */
  function pull(c,now){
   for(const s of allShots()){
-   if(s.clash||s.userId!==c.a&&(c.kind==='beam'||s.userId!==c.b))continue
+   if(s.clash||s.userId!==c.a&&(c.kind==='beam'||c.kind==='orb'||s.userId!==c.b))continue
    if(s.t<c.startedAt-PULL_IN_S||s.t<c.startedAt&&now-s.t>=flightTime(s))continue
    s.clash={c,side:s.userId===c.a?'a':'b',arrived:false}
    // Against a beam: the volley's force counts the shots fired (the book drops a shot once its own flight is over).
@@ -179,9 +195,9 @@ export function createClashHub(){
  function end(c,result,now){
   if(c.result)return
   c.result=result;c.endedAt=now
-  // Against a beam that won, the burst is at the volley's hands (the beam goes through).
+  // Against a beam that won, the burst is at the volley's hands (the beam goes through). The giant orb shows its own end.
   const at=c.kind==='beam'&&result==='b'?c.originA:c.point
-  pops.push({kind:'result',key:c.key,pos:[...at],side:result==='draw'?null:result,power:0,finish:false,t:now,result,beam:c.kind==='beam'})
+  if(c.kind!=='orb')pops.push({kind:'result',key:c.key,pos:[...at],side:result==='draw'?null:result,power:0,finish:false,t:now,result,beam:c.kind==='beam'})
   // The loser's bullets (both on a draw) burst now; the winner's rush on through the loser.
   for(const s of allShots())if(s.clash?.c===c&&!s.clash.arrived&&s.clash.side!==result)s.clash.arrived=true
  }
@@ -210,6 +226,41 @@ export function createClashHub(){
   if(c.result==='b')d+=BLOWN_SPEED*Math.min(BLOWN_S,now-c.endedAt)
   for(let i=0;i<3;i++)c.point[i]=c.originB[i]+c.dir[i]*d
   const L=Math.max(.5,handsAlong(c));c.p=clamp(1-d/L,0,1)
+ }
+ /** Open, follow and close the clashes against giant orbs from their ball records (see the section comment). */
+ function stepOrbs(now,balls){
+  const seen=new Set()
+  for(const r of balls){
+   if(r.kind!=='ball'||r.item==='ki-volley'||!r.by||r.by===r.owner||!r.at)continue
+   const key=`orb\n${r.by}\n${r.id}`
+   let c=clashes.find(x=>x.key===key)
+   if(!c){
+    if(r.res||!r.live||liveOf(r.by)||!streams(now).has(r.by))continue
+    c={kind:'orb',key,a:r.by,b:r.owner,ballId:r.id,startedAt:now,start:0,p:0,target:0,result:null,endedAt:null,
+     originA:[0,0,0],originB:[...r.pos],point:[...r.at],lastA:now,lastB:now,hitsA:0,hitsB:0,released:false,
+     remoteP:NaN,remoteAt:-Infinity,remoteSeen:false,sentAt:-Infinity,finalSent:true}
+    clashes.push(c);originsOf(c);pull(c,now)
+   }
+   seen.add(key)
+   if(c.result||c.released)continue
+   c.point=[...r.at];c.originB=[...r.pos]
+   if(r.res==='beam')end(c,'a',now);else if(r.res==='ball')end(c,'b',now);else if(r.res==='draw')end(c,'draw',now)
+  }
+  // The orb let go (the volley stopped) or its record is gone: the bullets fly on as usual.
+  for(const c of clashes)if(c.kind==='orb'&&!c.result&&!c.released&&!seen.has(c.key)){c.released=true;c.endedAt=now}
+ }
+ function stepOrb(c,now){
+  originsOf(c)
+  if(c.result||c.released)return
+  pull(c,now)
+  for(const s of allShots()){
+   const k=s.clash
+   if(!k||k.c!==c||k.arrived||now<s.t)continue
+   if((now-s.t)*speedOf(s)>=dist(s.origin,c.point)){
+    k.arrived=true;c.hitsA++;c.lastA=now
+    pops.push({kind:'hit',key:c.key,pos:[...c.point],side:'a',power:s.power,finish:!!s.finish,t:now})
+   }
+  }
  }
  /** Step one beam clash (see the section comment). */
  function stepBeam(c,now,dt,localId,beams){
@@ -256,10 +307,19 @@ export function createClashHub(){
    * Opens clashes, pulls new bullets in, lands them on the point, pushes it and ends clashes. Returns true for the
    * first caller of a frame (that item draws the clash points).
    */
-  step(now,localId,frame=now,beams=[]){
+  step(now,localId,frame=now,beams=[],balls=[]){
    if(frame===steppedAt)return false
    const dt=finite(lastNow)&&finite(now)?clamp(now-lastNow,0,.1):0
    steppedAt=frame;lastNow=now
+   // Every shot fired, once, for the ledger's force.
+   for(const s of allShots()){
+    if(firedSeen.has(s))continue
+    firedSeen.add(s)
+    let l=fired.get(s.userId);if(!l)fired.set(s.userId,l=[])
+    l.push({t:s.t,push:(finite(s.power)?s.power:0)*(s.finish?FINISH_PUSH:1)})
+   }
+   for(const [u,l] of fired){while(l.length&&now-l[0].t>FORCE_WINDOW_S)l.shift();if(!l.length)fired.delete(u)}
+   stepOrbs(now,balls)
    const st=[...streams(now).values()]
    // My volley meets a kamehameha beam (only the volley's owner opens it; the others follow its messages).
    const mine=localId?st.find(r=>r.userId===localId):null
@@ -278,6 +338,7 @@ export function createClashHub(){
    }
    for(const c of clashes){
     if(c.kind==='beam'){stepBeam(c,now,dt,localId,beams);continue}
+    if(c.kind==='orb'){stepOrb(c,now);continue}
     originsOf(c)
     if(!c.result){
      pull(c,now)
@@ -313,7 +374,7 @@ export function createClashHub(){
    }
    // Gone: lingered out. Their bullets fall back to flying normally (winner's ones are gone by then).
    clashes=clashes.filter(c=>{
-    if(!c.result||now-c.endedAt<CLASH_LINGER_S)return true
+    if(!(c.result||c.released)||now-c.endedAt<CLASH_LINGER_S)return true
     for(const s of allShots())if(s.clash?.c===c)s.clash.arrived=true
     return false
    })
@@ -325,6 +386,8 @@ export function createClashHub(){
    if(!k)return null
    if(k.arrived)return 'gone'
    const c=k.c
+   // Against a giant orb: on to its contact point while it holds; when it lets go or the volley won, fly on as usual.
+   if(c.kind==='orb')return c.released||c.result==='a'?null:c.point
    if(c.result&&c.result===k.side)return k.side==='a'?c.originB:c.originA
    return c.point
   },
@@ -374,6 +437,23 @@ export function createClashHub(){
      pos:[...c.point],dir:blown?[...c.dir]:[0,0,0],len:0,radius:BALL_R,speed:blown?BLOWN_SPEED:0,power:clamp(c.forceA/4,0,1),push:0,force:c.forceA,
      live:!c.result,hue:null,by:c.b,at:[c.point[0]-c.dir[0]*BALL_R,c.point[1]-c.dir[1]*BALL_R,c.point[2]-c.dir[2]*BALL_R],
      res:c.result==='a'?'ball':c.result==='b'?'beam':c.result==='draw'?'draw':''})
+   }
+   return out
+  },
+  /**
+   * Every fresh volley stream on this screen as a ki-link 'beam' (the giant orb stops and tugs against these). Write
+   * them every frame; one that is not written goes stale on its own.
+   */
+  kiStreams(now){
+   const out=[]
+   for(const r of streams(now,true).values()){
+    let run=runs.get(r.userId)
+    if(!run||r.shot.t-run.last>STREAM_FRESH_S){run={start:r.shot.t,last:r.shot.t};runs.set(r.userId,run)}
+    run.last=Math.max(run.last,r.shot.t)
+    const f=forceOf(r.userId,now)
+    out.push({id:`ki-volley:stream:${r.userId}`,item:'ki-volley',kind:'beam',owner:r.userId,placement:'',shot:String(run.start),phase:'fire',
+     pos:[...r.origin],dir:[...r.dir],len:r.head,radius:STREAM_R,speed:speedOf(r.shot),power:clamp(f/4,0,1),push:0,force:f,
+     live:true,hue:STREAM_HUE,by:'',at:[...r.origin],res:''})
    }
    return out
   },

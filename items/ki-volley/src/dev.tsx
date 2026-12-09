@@ -15,7 +15,7 @@ import * as WorldComponents from '@xrift/world-components'
 import {StrictMode,Suspense,useEffect,useMemo,useRef,useState,type ComponentType} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Canvas,useFrame,useThree} from '@react-three/fiber'
-import {CuboidCollider,RigidBody} from '@react-three/rapier'
+import {CuboidCollider,Physics,RigidBody} from '@react-three/rapier'
 import {DevEnvironment,Item as SDKItem,ItemProvider,XRiftProvider,type InstanceEventContextValue,type PlayerMovement,type UsersContextValue,type ViewpointContextValue,type VRTrackingData} from '@xrift/world-components'
 import {Group,Vector3} from 'three'
 import {Item} from './Item'
@@ -32,6 +32,10 @@ const VRM=params.get('vrm'),VRM2=params.get('vrm2')
 const KAME=params.has('kame')
 const KAME_PLACEMENT='kame-one',KAME_POS:[number,number,number]=[-1.6,0,-1.2]
 declare const __KAME_REMOTE__:string
+// ?lab&giant: also load the finger giant orb (ki-giant-orb `vite build --mode lab`) for the volley vs giant orb clash (v10).
+const GIANT=params.has('giant')
+const GIANT_PLACEMENT='giant-one',GIANT_POS:[number,number,number]=[1.6,0,-1.2]
+declare const __GIANT_REMOTE__:string
 const LAB=params.has('lab'),FP=params.has('fp'),CAM=parseCam(params.get('cam'))
 const PLACEMENT='ki-volley-one',SDK_ITEM_ID='00000000-0000-4000-8000-0000000000c9'
 const ITEM_POS:[number,number,number]=[1.2,0,-1.2]
@@ -88,6 +92,9 @@ function Readback({bus,grab,pin}:{bus:ReturnType<typeof createDevEvents>|null;gr
    deliverTo:(channel:string,senderId:string,payload:unknown)=>bus?.deliver(channel,senderId,payload),
    /** The kamehameha loaded with ?kame (its development hooks), and the scene's ki-link ledger. */
    kame:()=>{let f:any=null;scene.traverse(o=>{if(!f&&o.userData.kiOrbDev?.placementId===KAME_PLACEMENT)f=o.userData.kiOrbDev});return f},
+   /** The giant orb loaded with ?giant (its development hooks), and the lab's grab for any item's grab id. */
+   giant:()=>{let f:any=null;scene.traverse(o=>{if(!f&&o.userData.giantDev?.placementId===GIANT_PLACEMENT)f=o.userData.giantDev});return f},
+   labGrab:grab,
    kiLink:()=>{const l=(scene.userData as any)['xriftKiLink:v1'];return l?[...l.recs.values()].map((r:any)=>({...r,pos:[...r.pos],dir:[...r.dir],at:[...r.at]})):[]},
    sent:()=>bus?.sent.map(x=>({...x}))??[],
    lab,view(p:number[],t:number[]){pin.position.fromArray(p);pin.target.fromArray(t);pin.active=true},unpin(){pin.active=false},
@@ -113,11 +120,11 @@ async function loadRemote(url:string):Promise<ComponentType<{position?:[number,n
  const m=(await c.get('./Item'))()
  return m.Item??m.default
 }
-function KameRemote(){
- const [Kame,setKame]=useState<ComponentType<{position?:[number,number,number]}>|null>(null)
- useEffect(()=>{let live=true;loadRemote(__KAME_REMOTE__).then(C=>{if(live)setKame(()=>C)},e=>{console.error('[kame] load failed',e);(window as any).__kameError=String(e)});return()=>{live=false}},[])
- if(!Kame)return null
- return <Suspense fallback={null}><ItemProvider id={KAME_PLACEMENT} placedBy={null}><Kame position={KAME_POS}/></ItemProvider></Suspense>
+function RemoteItem({url,placement,pos,tag}:{url:string;placement:string;pos:[number,number,number];tag:string}){
+ const [C,setC]=useState<ComponentType<{position?:[number,number,number]}>|null>(null)
+ useEffect(()=>{let live=true;loadRemote(url).then(X=>{if(live)setC(()=>X)},e=>{console.error(`[${tag}] load failed`,e);(window as any)[`__${tag}Error`]=String(e)});return()=>{live=false}},[url,tag])
+ if(!C)return null
+ return <Suspense fallback={null}><ItemProvider id={placement} placedBy={null}><C position={pos}/></ItemProvider></Suspense>
 }
 
 function LabApp(){
@@ -140,7 +147,9 @@ function LabApp(){
     <LabAvatars/>
     <Suspense fallback={null}><ItemProvider id={PLACEMENT} placedBy={null}><Item position={ITEM_POS}/></ItemProvider></Suspense>
     <LabHeldDriver grab={grab} movementOf={movementOf}/>
-    {KAME&&<KameRemote/>}
+    {KAME&&<RemoteItem url={__KAME_REMOTE__} placement={KAME_PLACEMENT} pos={KAME_POS} tag='kame'/>}
+    {/* The giant orb probes the ground through the host's physics world (the host always has one). */}
+    {GIANT&&<Suspense fallback={null}><Physics><RigidBody type='fixed'><CuboidCollider args={[60,.05,60]} position={[0,-.05,0]}/></RigidBody><RemoteItem url={__GIANT_REMOTE__} placement={GIANT_PLACEMENT} pos={GIANT_POS} tag='giant'/></Physics></Suspense>}
     {FP?<FirstPersonCam/>:<CameraPin pin={pin}/>}
     <Readback bus={bus} grab={grab} pin={pin}/>
    </Canvas>

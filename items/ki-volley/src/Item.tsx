@@ -89,6 +89,8 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   fx:[] as Pop[],
   /** v7: kamehameha beams on this screen (ki-link). */
   kiBeams:[] as any[],
+  /** v10: balls of other items (the giant orb) on this screen (ki-link). */
+  kiBalls:[] as any[],
   beamCol:new Color('#dff6ff'),
   sideA:new Color(),sideB:new Color(),
  }),[])
@@ -227,7 +229,7 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   try{const {gl,camera}=get();v.end();(gl as {compile?:(o:Object3D,c:Camera,s?:Scene)=>unknown}).compile?.(v.root,camera,scene)}catch{/* optional */}
   return()=>{g.remove(v.root);v.dispose();vfxRef.current=null}
  },[get,scene])
- useEffect(()=>{if(preview)return;const a=new VolleyAudio(baseUrl);audioRef.current=a;return()=>{a.dispose();if(audioRef.current===a)audioRef.current=null}},[preview,baseUrl])
+ useEffect(()=>{if(preview)return;const a=new VolleyAudio(baseUrl);audioRef.current=a;const disarm=a.armOnGesture();return()=>{disarm();a.dispose();if(audioRef.current===a)audioRef.current=null}},[preview,baseUrl])
  useEffect(()=>()=>{controller.cancel()},[controller])
 
  const isPresent=useCallback((userId:string)=>userId===latest.current.localId||!!latest.current.users.getMovement?.(userId),[])
@@ -273,7 +275,8 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   }
   s.fx=s.fx.filter(p=>now-p.t<(p.kind==='hit'?HIT_FX_S:RESULT_FX_S))
   for(const c of hub.clashes()){
-   if(c.result)continue
+   // The giant orb draws its own contact; the volley shows only its bursts there.
+   if(c.result||c.kind==='orb')continue
    const P=c.point,ax=c.originB[0]-c.originA[0],ay=c.originB[1]-c.originA[1],az=c.originB[2]-c.originA[2],L=Math.hypot(ax,ay,az)||1
    // Their volleys may be in other placed items' books: the hub reads the tier off their latest shot.
    const ta=hub.tierOf(c.a),tb=c.kind==='beam'?3:hub.tierOf(c.b)
@@ -310,11 +313,18 @@ function KiVolley({position=[0,0,0],rotation=[0,0,0],scale=1}:ItemProps){
   // Clashes: the first item to step the hub this frame draws the clash points.
   // Kamehameha beams (another item) on this screen, from the scene's ki-link ledger (v7).
   const link=kiLinkOf(scene.userData)
-  const drawsClash=hub.step(now,st.localId,state.clock.elapsedTime,readKi(link,wallNow(),{kind:'beam',notItem:'ki-volley'},s.kiBeams))
-  // The clash points against beams go back to the ledger as balls the beam holds (its head stops there).
-  if(drawsClash)for(const r of hub.kiBalls(now))writeKi(link,r,wallNow())
+  const wall=wallNow()
+  const drawsClash=hub.step(now,st.localId,state.clock.elapsedTime,readKi(link,wall,{kind:'beam',notItem:'ki-volley'},s.kiBeams),readKi(link,wall,{kind:'ball',notItem:'ki-volley'},s.kiBalls))
+  if(drawsClash){
+   // The clash points against beams go back to the ledger as balls the beam holds (its head stops there).
+   for(const r of hub.kiBalls(now))writeKi(link,r,wall)
+   // Every volley stream as a beam: the giant orb stops and tugs against it (v10).
+   for(const r of hub.kiStreams(now))writeKi(link,r,wall)
+  }
   // As the referee (the smaller id of the two), the item I fire with sends where the point is and the result.
   if(st.localId&&st.events&&book.get(st.localId)&&!preview)for(const c of hub.clashes()){
+   // Against the giant orb its owner decides and sends (the volley follows the orb's record).
+   if(c.kind==='orb')continue
    if(c.a!==st.localId)continue
    let m=null
    const say=(r:'on'|'win'|'lose'|'draw')=>c.kind==='beam'?makeBeamClash(c.b,c.shot??'',c.d??0,r):makeClash(c.b,c.p,r)
